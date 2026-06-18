@@ -1,0 +1,2035 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Orange · 持仓全景图</title>
+  <style>
+    :root {
+      --bg: #0a0c13;
+      --bg-soft: rgba(16, 19, 30, 0.84);
+      --panel: rgba(18, 21, 34, 0.92);
+      --panel-2: rgba(24, 28, 44, 0.96);
+      --line: rgba(255, 255, 255, 0.075);
+      --text: #f6f7ff;
+      --muted: rgba(228, 233, 255, 0.68);
+      --muted-2: rgba(228, 233, 255, 0.48);
+      --pink: #ff74d8;
+      --pink-2: #f08ef0;
+      --violet: #a17bff;
+      --blue: #60c8ff;
+      --cyan: #7be9ff;
+      --gold: #ffcc74;
+      --green: #78f0c3;
+      --red: #ff8686;
+      --shadow: 0 24px 60px rgba(0, 0, 0, 0.44);
+      --radius-xl: 28px;
+      --radius-lg: 22px;
+      --radius-md: 16px;
+      --radius-sm: 12px;
+      --max-width: 1240px;
+      color-scheme: dark;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background:
+        radial-gradient(circle at 15% 12%, rgba(255, 95, 215, 0.16), transparent 20%),
+        radial-gradient(circle at 85% 10%, rgba(58, 229, 255, 0.14), transparent 18%),
+        radial-gradient(circle at 50% 105%, rgba(122, 115, 255, 0.18), transparent 28%),
+        linear-gradient(180deg, #080b12 0%, #0b0d14 38%, #090b11 100%);
+      color: var(--text);
+      font-family: "Segoe UI Variable", "PingFang SC", "Microsoft YaHei", "Aptos", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: geometricPrecision;
+    }
+
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background-image:
+        linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+      background-size: 72px 72px;
+      mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.22), transparent 82%);
+      opacity: 0.5;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    button, input {
+      font: inherit;
+    }
+
+    .app {
+      position: relative;
+      z-index: 1;
+      max-width: var(--max-width);
+      margin: 0 auto;
+      padding: 24px 20px 52px;
+    }
+
+    .hero {
+      position: relative;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 32px;
+      background:
+        linear-gradient(135deg, rgba(255, 116, 216, 0.2), rgba(161, 123, 255, 0.08) 28%, rgba(10, 12, 19, 0.94) 66%),
+        linear-gradient(180deg, rgba(16, 19, 31, 0.98), rgba(14, 16, 25, 0.98));
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      padding: 24px;
+    }
+
+    .hero::before {
+      content: "";
+      position: absolute;
+      inset: -2px;
+      background:
+        radial-gradient(circle at 10% 8%, rgba(255, 95, 215, 0.22), transparent 18%),
+        radial-gradient(circle at 72% 14%, rgba(56, 228, 255, 0.16), transparent 20%),
+        radial-gradient(circle at 90% 92%, rgba(255, 200, 87, 0.1), transparent 14%);
+      pointer-events: none;
+      opacity: 0.9;
+    }
+
+    .hero-grid {
+      position: relative;
+      display: grid;
+      gap: 20px;
+      grid-template-columns: minmax(0, 1.2fr) minmax(300px, 0.8fr);
+      align-items: end;
+    }
+
+    .brand {
+      display: flex;
+      gap: 16px;
+      align-items: center;
+      margin-bottom: 18px;
+    }
+
+    .logo {
+      width: 58px;
+      height: 58px;
+      border-radius: 18px;
+      background:
+        radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.6), transparent 20%),
+        linear-gradient(145deg, #ff8cdc, #a17bff 42%, #5fdcff 84%);
+      box-shadow: 0 14px 26px rgba(122, 115, 255, 0.28);
+      position: relative;
+      flex: none;
+    }
+
+    .logo::after {
+      content: "🍊";
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 26px;
+      color: rgba(255, 255, 255, 0.92);
+      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+    }
+
+    .brand-copy {
+      display: grid;
+      gap: 3px;
+    }
+
+    .brand-title {
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: rgba(255, 255, 255, 0.92);
+    }
+
+    .brand-subtitle {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .headline {
+      margin: 0;
+      font-size: clamp(34px, 4.2vw, 56px);
+      line-height: 1.03;
+      letter-spacing: -0.03em;
+    }
+
+    .headline .accent {
+      color: #ffe3f8;
+      text-shadow: 0 0 24px rgba(255, 95, 215, 0.22);
+    }
+
+    .subhead {
+      margin: 12px 0 0;
+      font-size: 15px;
+      line-height: 1.7;
+      color: var(--muted);
+      max-width: 760px;
+    }
+
+    .hero-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 18px;
+    }
+
+    .btn {
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 12px 16px;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      cursor: pointer;
+      transition: transform 180ms ease, border-color 180ms ease, background 180ms ease, box-shadow 180ms ease;
+      box-shadow: 0 10px 20px rgba(0, 0, 0, 0.12);
+    }
+
+    .btn:hover {
+      transform: translateY(-1px);
+      border-color: rgba(255, 255, 255, 0.2);
+      background: rgba(255, 255, 255, 0.09);
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, rgba(255, 116, 216, 0.94), rgba(161, 123, 255, 0.96));
+      border-color: transparent;
+    }
+
+    .btn-primary:hover {
+      box-shadow: 0 18px 34px rgba(122, 115, 255, 0.22);
+    }
+
+    .hero-aside {
+      padding: 18px;
+      border-radius: var(--radius-xl);
+      background: rgba(10, 12, 20, 0.4);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      display: grid;
+      gap: 16px;
+    }
+
+    .hero-stats {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .metric {
+      position: relative;
+      overflow: hidden;
+      border-radius: 18px;
+      padding: 16px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.03));
+      min-height: 94px;
+    }
+
+    .metric::after {
+      content: "";
+      position: absolute;
+      inset: auto -18px -22px auto;
+      width: 92px;
+      height: 92px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(255, 255, 255, 0.12), transparent 68%);
+      filter: blur(1px);
+      opacity: 0.8;
+    }
+
+    .metric-label {
+      color: var(--muted-2);
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      margin-bottom: 10px;
+    }
+
+    .metric-value {
+      font-size: 24px;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.05;
+    }
+
+    .metric-hint {
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.35;
+    }
+
+    .asset-summary {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      background: rgba(255, 255, 255, 0.05);
+      color: rgba(255, 255, 255, 0.84);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .section {
+      margin-top: 22px;
+      border: 1px solid var(--line);
+      border-radius: 28px;
+      background: linear-gradient(180deg, rgba(18, 21, 33, 0.9), rgba(11, 13, 20, 0.94));
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      overflow: hidden;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: end;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 22px 22px 0;
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: 22px;
+      letter-spacing: -0.02em;
+    }
+
+    .section-note {
+      margin: 8px 0 0;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.6;
+    }
+
+    .section-badge {
+      padding: 8px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(255, 255, 255, 0.05);
+      color: rgba(255, 255, 255, 0.78);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .stacked {
+      display: grid;
+      gap: 12px;
+      padding: 18px 22px 22px;
+    }
+
+    .stack-map {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 0;
+      align-items: center;
+      justify-items: center;
+    }
+
+    .stack-main {
+      position: relative;
+      contain: layout paint;
+      width: min(100%, 860px);
+      aspect-ratio: 1 / 1;
+      min-height: 0;
+      padding: 14px;
+      border-radius: 24px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      overflow: hidden;
+    }
+
+    .map-tile {
+      position: absolute;
+      box-sizing: border-box;
+      overflow: hidden;
+      border-radius: 16px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.03),
+        0 6px 18px rgba(0, 0, 0, 0.14);
+      color: rgba(255, 255, 255, 0.98);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .map-tile::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(circle at top right, rgba(255, 255, 255, 0.18), transparent 36%);
+      opacity: 0.1;
+      pointer-events: none;
+    }
+
+    .map-tile-header {
+      position: relative;
+      display: flex;
+      align-items: start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .map-tile-symbol {
+      font-size: 18px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.05;
+    }
+
+    .map-tile-name {
+      margin-top: 4px;
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.76);
+      line-height: 1.35;
+    }
+
+    .map-tile-pct {
+      position: relative;
+      font-size: 12px;
+      font-weight: 800;
+      color: rgba(255, 255, 255, 0.94);
+      white-space: nowrap;
+      padding: 6px 9px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+
+    .map-tile-bottom {
+      position: relative;
+      display: grid;
+      gap: 8px;
+      align-content: end;
+    }
+
+    .map-tile-bar {
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.11);
+      overflow: hidden;
+    }
+
+    .map-tile-bar > span {
+      display: block;
+      height: 100%;
+      border-radius: inherit;
+      background: rgba(255, 255, 255, 0.36);
+    }
+
+    .map-tile-sub {
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.82);
+      line-height: 1.35;
+    }
+
+    .stack-side {
+      display: grid;
+      gap: 10px;
+      align-content: start;
+    }
+
+    .stack-side-card {
+      display: grid;
+      gap: 8px;
+      padding: 14px;
+      border-radius: 22px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .stack-side-title {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      align-items: center;
+      font-size: 15px;
+      font-weight: 800;
+      color: rgba(255, 255, 255, 0.95);
+    }
+
+    .stack-side-pct {
+      padding: 5px 9px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      font-size: 12px;
+      font-weight: 800;
+      color: rgba(255, 255, 255, 0.92);
+      white-space: nowrap;
+    }
+
+    .stack-side-body {
+      display: grid;
+      gap: 8px;
+    }
+
+    .stack-side-line {
+      position: relative;
+      isolation: isolate;
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 10px;
+      align-items: center;
+      padding: 10px 12px;
+      border-radius: 16px;
+      background: rgba(9, 11, 18, 0.28);
+      border: 1px solid rgba(255, 255, 255, 0.05);
+      overflow: hidden;
+    }
+
+    .stack-side-line-bar {
+      position: absolute;
+      inset: 0 auto 0 0;
+      border-radius: inherit;
+      opacity: 0.24;
+    }
+
+    .stack-side-line-main {
+      position: relative;
+      display: grid;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    .stack-side-line-top {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      min-width: 0;
+    }
+
+    .stack-side-line-symbol {
+      font-size: 14px;
+      font-weight: 800;
+      color: rgba(255, 255, 255, 0.97);
+    }
+
+    .stack-side-line-name {
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.7);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .stack-side-line-pct {
+      position: relative;
+      font-size: 12px;
+      font-weight: 800;
+      color: rgba(255, 255, 255, 0.9);
+      white-space: nowrap;
+    }
+
+    .stack-side-line-sub {
+      position: relative;
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.64);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .stack-side {
+      display: grid;
+      gap: 10px;
+    }
+
+    .stack-side-card {
+      display: grid;
+      gap: 8px;
+      padding: 14px;
+      border-radius: 22px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .stack-side-title {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      align-items: center;
+      font-size: 15px;
+      font-weight: 800;
+      color: rgba(255, 255, 255, 0.95);
+    }
+
+    .stack-side-pct {
+      padding: 5px 9px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      font-size: 12px;
+      font-weight: 800;
+      color: rgba(255, 255, 255, 0.92);
+      white-space: nowrap;
+    }
+
+    .stack-side-body {
+      display: grid;
+      gap: 8px;
+    }
+
+    .stack-side-line {
+      position: relative;
+      isolation: isolate;
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 10px;
+      align-items: center;
+      padding: 10px 12px;
+      border-radius: 16px;
+      background: rgba(9, 11, 18, 0.28);
+      border: 1px solid rgba(255, 255, 255, 0.05);
+      overflow: hidden;
+    }
+
+    .stack-side-line-bar {
+      position: absolute;
+      inset: 0 auto 0 0;
+      border-radius: inherit;
+      opacity: 0.3;
+    }
+
+    .stack-side-line-main {
+      position: relative;
+      display: grid;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    .stack-side-line-top {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      min-width: 0;
+    }
+
+    .stack-side-line-symbol {
+      font-size: 14px;
+      font-weight: 800;
+      color: rgba(255, 255, 255, 0.97);
+    }
+
+    .stack-side-line-name {
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.7);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .stack-side-line-pct {
+      position: relative;
+      font-size: 12px;
+      font-weight: 800;
+      color: rgba(255, 255, 255, 0.9);
+      white-space: nowrap;
+    }
+
+    .stack-side-line-sub {
+      position: relative;
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.64);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .stack-legend {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 10px;
+    }
+
+    .stack-legend-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+    }
+
+    .stack-legend-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .stack-legend-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 4px;
+      flex: none;
+      box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.05);
+    }
+
+    .stack-legend-name {
+      font-size: 13px;
+      color: rgba(255, 255, 255, 0.92);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .stack-legend-pct {
+      font-size: 13px;
+      font-weight: 700;
+      color: rgba(255, 255, 255, 0.9);
+    }
+
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 14px;
+      padding: 18px 22px 22px;
+    }
+
+    .card {
+      border-radius: 24px;
+      padding: 16px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.03));
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      min-height: 188px;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: start;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .card-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .card-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.07);
+      display: grid;
+      place-items: center;
+      font-size: 17px;
+      flex: none;
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: 17px;
+      letter-spacing: -0.02em;
+    }
+
+    .card-subtitle {
+      margin-top: 4px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .card-share {
+      padding: 7px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      color: rgba(255, 255, 255, 0.9);
+      font-size: 12px;
+      font-weight: 700;
+      flex: none;
+    }
+
+    .holdings {
+      display: grid;
+      gap: 10px;
+    }
+
+    .holding {
+      display: grid;
+      gap: 6px;
+      padding: 12px;
+      border-radius: 16px;
+      background: rgba(9, 11, 18, 0.3);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .holding-top {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      align-items: baseline;
+    }
+
+    .holding-symbol {
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      font-size: 15px;
+    }
+
+    .holding-meta {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+
+    .holding-note {
+      color: rgba(255, 255, 255, 0.8);
+    }
+
+    .holding-with-bar {
+      position: relative;
+      overflow: hidden;
+    }
+
+    .holding-bar-track {
+      position: relative;
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      overflow: hidden;
+    }
+
+    .holding-bar-fill {
+      position: absolute;
+      inset: 0 auto 0 0;
+      border-radius: inherit;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06) inset;
+    }
+
+    .holding-bar-meta {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      align-items: center;
+      margin-top: 2px;
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.66);
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      padding: 18px 22px 22px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 920px;
+      overflow: hidden;
+      border-radius: 20px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    thead th {
+      text-align: left;
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted-2);
+      background: rgba(255, 255, 255, 0.04);
+      padding: 14px 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      white-space: nowrap;
+    }
+
+    tbody td {
+      padding: 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      color: rgba(255, 255, 255, 0.9);
+      vertical-align: top;
+      font-size: 14px;
+    }
+
+    tbody tr:hover {
+      background: rgba(255, 255, 255, 0.025);
+    }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    .table-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 6px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(255, 255, 255, 0.05);
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.86);
+      white-space: nowrap;
+    }
+
+    .cash-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      padding: 18px 22px 22px;
+    }
+
+    .cash-card {
+      padding: 16px;
+      border-radius: 20px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.03));
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .cash-label {
+      color: var(--muted-2);
+      font-size: 12px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      margin-bottom: 10px;
+    }
+
+    .cash-value {
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+    }
+
+    .cash-sub {
+      margin-top: 8px;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    .footer-note {
+      padding: 0 22px 22px;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.7;
+    }
+
+    .unlock-overlay {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+      background: rgba(7, 9, 15, 0.52);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      z-index: 50;
+      transition: opacity 220ms ease, visibility 220ms ease;
+    }
+
+    .unlock-overlay.is-hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .unlock-modal {
+      width: min(100%, 560px);
+      border-radius: 28px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background:
+        radial-gradient(circle at top right, rgba(255, 95, 215, 0.18), transparent 30%),
+        linear-gradient(180deg, rgba(22, 25, 40, 0.98), rgba(12, 14, 21, 0.98));
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
+      padding: 24px;
+    }
+
+    .unlock-title {
+      margin: 0;
+      font-size: 22px;
+      letter-spacing: -0.02em;
+    }
+
+    .unlock-subtitle {
+      margin: 10px 0 0;
+      color: var(--muted);
+      line-height: 1.6;
+      font-size: 14px;
+    }
+
+    .password-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 10px;
+      margin-top: 18px;
+    }
+
+    .password-field {
+      position: relative;
+      display: flex;
+      align-items: center;
+      border-radius: 18px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      padding: 0 12px;
+    }
+
+    .password-field input {
+      width: 100%;
+      padding: 16px 4px;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      outline: none;
+      font-size: 15px;
+    }
+
+    .icon-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      cursor: pointer;
+      transition: background 180ms ease, color 180ms ease;
+      display: grid;
+      place-items: center;
+      flex: none;
+    }
+
+    .icon-btn:hover {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .unlock-actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 14px;
+      flex-wrap: wrap;
+    }
+
+    .unlock-message {
+      min-height: 22px;
+      margin-top: 10px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .unlock-message.error {
+      color: var(--red);
+    }
+
+    .content-blurred {
+      filter: blur(9px) saturate(0.88);
+      transform: scale(0.995);
+      pointer-events: none;
+      user-select: none;
+      transition: filter 220ms ease, transform 220ms ease;
+    }
+
+    .content-unlocked {
+      filter: none;
+      transform: none;
+      pointer-events: auto;
+      user-select: auto;
+    }
+
+    .tiny-link {
+      color: rgba(255, 255, 255, 0.72);
+      font-size: 12px;
+      text-decoration: underline;
+      text-decoration-color: rgba(255, 255, 255, 0.18);
+      text-underline-offset: 3px;
+    }
+
+
+    @media (max-width: 900px) {
+      .stack-map {
+        grid-template-columns: 1fr;
+      }
+
+      .stack-side {
+        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      }
+    }
+
+    @media (max-width: 900px) {
+      .hero-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .hero-aside {
+        padding: 14px;
+      }
+
+      .section-head {
+        flex-direction: column;
+        align-items: start;
+      }
+
+      .cards,
+      .cash-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .hero-stats {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+
+    @media (max-width: 560px) {
+      .app {
+        padding: 14px 12px 36px;
+      }
+
+      .hero,
+      .section {
+        border-radius: 24px;
+      }
+
+      .hero {
+        padding: 18px;
+      }
+
+      .headline {
+        font-size: 32px;
+      }
+
+      .hero-stats {
+        grid-template-columns: 1fr;
+      }
+
+      .password-row {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="app" id="contentRoot">
+    <section class="hero">
+      <div class="hero-grid">
+        <div>
+          <div class="brand">
+            <div class="logo" aria-hidden="true"></div>
+            <div class="brand-copy">
+              <div class="brand-title">Orange</div>
+              <div class="brand-subtitle">美股频道</div>
+            </div>
+          </div>
+          <h1 class="headline">持仓全景图</h1>
+          <p class="subhead">按板块分类展示你的合并持仓。页面采用与原站相近的深色玻璃质感布局，同时使用你的 Webull + Futu 数据重新组织了总览、持仓地图、板块配置和战术仓。</p>
+          <div class="hero-actions">
+            <button class="btn btn-primary" type="button" id="revealButton">查看持仓地图</button>
+          </div>
+        </div>
+        <aside class="hero-aside">
+          <div class="hero-stats">
+            <div class="metric">
+              <div class="metric-label">总资产</div>
+              <div class="metric-value">$8,627.32</div>
+              <div class="metric-hint">Webull + Futu 合并账户资产</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">股票 / ETF</div>
+              <div class="metric-value">$6,301.07</div>
+              <div class="metric-hint">不含现金，含正股与ETF</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">现金</div>
+              <div class="metric-value">$2,326.23</div>
+              <div class="metric-hint">约占总资产 27.0%</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">杠杆 / 战术仓</div>
+              <div class="metric-value">$1,147.51</div>
+              <div class="metric-hint">RKLX · TQQQ · NVDX · LITX</div>
+            </div>
+          </div>
+          <div class="asset-summary">
+            <span class="pill">宽基 11.2%</span>
+            <span class="pill">核心科技 20.8%</span>
+            <span class="pill">太空正股 11.1%</span>
+            <span class="pill">杠杆仓 13.3%</span>
+            <span class="pill">现金 27.0%</span>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">持仓地图</h2>
+          <p class="section-note">大方块面积按个股/ETF市值权重排布，画布调整为 1:1 方形展示。</p>
+        </div>
+        <div class="section-badge">按 Webull + Futu 合并持仓</div>
+      </div>
+      <div class="stacked">
+        <div class="stack-map">
+          <div class="stack-main" id="stackMain" aria-label="持仓面积地图"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">板块配置</h2>
+          <p class="section-note">占股票总仓位 108% 的比重，保持原页面的总览风格，但内容改成你的分类。</p>
+        </div>
+        <div class="section-badge">总仓位 108%</div>
+      </div>
+      <div class="cards" id="sectorCards"></div>
+    </section>
+
+    
+
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">杠杆与战术仓</h2>
+          <p class="section-note">这一块对应原页面的期权区域，但改成你实际持有的战术型杠杆仓位。</p>
+        </div>
+        <div class="section-badge">高波动仓位</div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>标的</th>
+              <th>类型</th>
+              <th>倍数 / 方向</th>
+              <th>总股数</th>
+              <th>Webull / Futu</th>
+              <th>合并成本约</th>
+              <th>当前市值约</th>
+              <th>备注</th>
+            </tr>
+          </thead>
+          <tbody id="tacticalTable"></tbody>
+        </table>
+      </div>
+    </section>
+
+    
+
+
+  </main>
+
+  <script>
+    const password = 'ace2026';
+
+    const categories = [
+      {
+        name: '宽基指数',
+        icon: '🧭',
+        share: '11.2%',
+        total: '$964.38',
+        color: 'linear-gradient(135deg, #39e4ff, #4bb6ff)',
+        holdings: [
+          { symbol: 'QQQ', name: '纳指100ETF', share: '1.0316 股', cost: '~$728.30' },
+          { symbol: 'SPY', name: '标普500ETF', share: '0.2714 股', cost: '~$736.66' }
+        ]
+      },
+      {
+        name: '核心科技',
+        icon: '⚙',
+        share: '20.8%',
+        total: '$1,795.32',
+        color: 'linear-gradient(135deg, #7a73ff, #b17cff)',
+        holdings: [
+          { symbol: 'MSFT', name: '微软', share: '2.75 股', cost: '~$399.20' },
+          { symbol: 'NVDA', name: '英伟达', share: '3 股', cost: '~$214.27' },
+          { symbol: 'AAPL', name: '苹果', share: '0.25 股', cost: '~$291.04' }
+        ]
+      },
+      {
+        name: 'AI能源/新能源周期',
+        icon: '⚡',
+        share: '5.4%',
+        total: '$468.55',
+        color: 'linear-gradient(135deg, #ffc857, #ff9f68)',
+        holdings: [
+          { symbol: 'CEG', name: 'Constellation Energy', share: '1 股', cost: '~$276.00' },
+          { symbol: 'ENPH', name: 'Enphase Energy', share: '4 股', cost: '~$61.95' }
+        ]
+      },
+      {
+        name: '防御/支付/金融',
+        icon: '🛡',
+        share: '6.9%',
+        total: '$594.02',
+        color: 'linear-gradient(135deg, #6ee7b7, #33d6a6)',
+        holdings: [
+          { symbol: 'V', name: 'Visa', share: '0.5 股', cost: '~$325.60' },
+          { symbol: 'MCD', name: '麦当劳', share: '0.5 股', cost: '~$286.34' },
+          { symbol: 'HSBC', name: '汇丰控股', share: '3 股', cost: '~$93.00' }
+        ]
+      },
+      {
+        name: '高波动成长/金融科技',
+        icon: '🧪',
+        share: '4.3%',
+        total: '$369.88',
+        color: 'linear-gradient(135deg, #ff88e0, #ff7b7b)',
+        holdings: [
+          { symbol: 'HIMS', name: 'Hims & Hers', share: '9 股', cost: '~$25.06' },
+          { symbol: 'FUTU', name: '富途控股', share: '1 股', cost: '~$102.00' }
+        ]
+      },
+      {
+        name: '太空主题',
+        icon: '🛰',
+        share: '11.1%',
+        total: '$961.41',
+        color: 'linear-gradient(135deg, #4bd4ff, #38e4ff)',
+        holdings: [
+          { symbol: 'RKLB', name: 'Rocket Lab', share: '3 股', cost: '~$105.47' },
+          { symbol: 'SPCX', name: 'Space ETF', share: '3 股', cost: '~$150.00' }
+        ]
+      },
+      {
+        name: '太空杠杆战术',
+        icon: '🚀',
+        share: '2.4%',
+        total: '$206.88',
+        color: 'linear-gradient(135deg, #ff8d6c, #ff5fd7)',
+        holdings: [
+          { symbol: 'RKLX', name: '2倍做多RKLB', share: '4 股', cost: '~$58.07' }
+        ]
+      },
+      {
+        name: '杠杆/短线战术',
+        icon: '📈',
+        share: '10.9%',
+        total: '$940.63',
+        color: 'linear-gradient(135deg, #ffd36d, #ff6f91)',
+        holdings: [
+          { symbol: 'TQQQ', name: '3倍做多纳指100', share: '4 股', cost: '~$77.08' },
+          { symbol: 'NVDX', name: '2倍做多NVDA', share: '28 股', cost: '~$21.85' },
+          { symbol: 'LITX', name: '2倍做多光通讯相关', share: '2 股', cost: '~$39.67' }
+        ]
+      },
+      {
+        name: '现金',
+        icon: '💵',
+        share: '27.0%',
+        total: '$2,326.23',
+        color: 'linear-gradient(135deg, #7be6ff, #a6f6d8)',
+        holdings: [
+          { symbol: 'Webull', name: '现金', share: '$1,824.81', cost: '可用余额' },
+          { symbol: 'Futu', name: '现金', share: '~$501.42', cost: '可用余额' }
+        ]
+      }
+    ];
+
+    const tacticalHoldings = [
+      {
+        symbol: 'RKLX',
+        type: '太空杠杆战术',
+        leverage: '2x',
+        totalShares: '4',
+        broker: 'Webull 4 / Futu 0',
+        cost: '~$58.07',
+        value: '$206.88',
+        note: '风险较高，适合作为增强仓'
+      },
+      {
+        symbol: 'TQQQ',
+        type: '杠杆/短线战术',
+        leverage: '3x',
+        totalShares: '4',
+        broker: 'Webull 3 / Futu 1',
+        cost: '~$77.08',
+        value: '$327.89',
+        note: '不建议算宽基核心'
+      },
+      {
+        symbol: 'NVDX',
+        type: '杠杆/短线战术',
+        leverage: '2x',
+        totalShares: '28',
+        broker: 'Webull 8 / Futu 20',
+        cost: '~$21.85',
+        value: '$538.32',
+        note: '英伟达杠杆暴露偏高'
+      },
+      {
+        symbol: 'LITX',
+        type: '杠杆/短线战术',
+        leverage: '2x',
+        totalShares: '2',
+        broker: 'Webull 2 / Futu 0',
+        cost: '~$39.67',
+        value: '$74.42',
+        note: '小仓战术仓'
+      }
+    ];
+
+    const holdings = [
+      {
+        category: '宽基指数',
+        name: '纳指100ETF',
+        symbol: 'QQQ',
+        totalShares: '1.0316',
+        webull: '0.75 / ~$735.13',
+        futu: '0.2816 / ~$709.98',
+        mergedCost: '~$728.30',
+        marketValue: '$759.52',
+        note: '非杠杆宽基核心'
+      },
+      {
+        category: '宽基指数',
+        name: '标普500ETF',
+        symbol: 'SPY',
+        totalShares: '0.2714',
+        webull: '0',
+        futu: '0.2714 / ~$736.66',
+        mergedCost: '~$736.66',
+        marketValue: '$204.86',
+        note: 'SPY仍偏少'
+      },
+      {
+        category: '核心科技',
+        name: '微软',
+        symbol: 'MSFT',
+        totalShares: '2.75',
+        webull: '0.75 / ~$394.93',
+        futu: '2 / ~$400.86',
+        mergedCost: '~$399.20',
+        marketValue: '$1,093.06',
+        note: '核心科技主仓'
+      },
+      {
+        category: '核心科技',
+        name: '英伟达',
+        symbol: 'NVDA',
+        totalShares: '3',
+        webull: '3 / ~$214.27',
+        futu: '0',
+        mergedCost: '~$214.27',
+        marketValue: '$627.21',
+        note: '波动较高'
+      },
+      {
+        category: '核心科技',
+        name: '苹果',
+        symbol: 'AAPL',
+        totalShares: '0.25',
+        webull: '0.25 / ~$291.04',
+        futu: '0',
+        mergedCost: '~$291.04',
+        marketValue: '$75.05',
+        note: '仓位很小'
+      },
+      {
+        category: 'AI能源/新能源周期',
+        name: 'Constellation Energy',
+        symbol: 'CEG',
+        totalShares: '1',
+        webull: '0',
+        futu: '1 / ~$276.00',
+        mergedCost: '~$276.00',
+        marketValue: '$262.35',
+        note: 'AI电力/核电方向'
+      },
+      {
+        category: 'AI能源/新能源周期',
+        name: 'Enphase Energy',
+        symbol: 'ENPH',
+        totalShares: '4',
+        webull: '4 / ~$61.95',
+        futu: '0',
+        mergedCost: '~$61.95',
+        marketValue: '$206.20',
+        note: '新能源周期股'
+      },
+      {
+        category: '防御/支付/金融',
+        name: 'Visa',
+        symbol: 'V',
+        totalShares: '0.5',
+        webull: '0.5 / ~$325.60',
+        futu: '0',
+        mergedCost: '~$325.60',
+        marketValue: '$165.99',
+        note: '稳健成长/支付网络'
+      },
+      {
+        category: '防御/支付/金融',
+        name: '麦当劳',
+        symbol: 'MCD',
+        totalShares: '0.5',
+        webull: '0.5 / ~$286.34',
+        futu: '0',
+        mergedCost: '~$286.34',
+        marketValue: '$143.63',
+        note: '防御消费服务'
+      },
+      {
+        category: '防御/支付/金融',
+        name: '汇丰控股',
+        symbol: 'HSBC',
+        totalShares: '3',
+        webull: '3 / ~$93.00',
+        futu: '0',
+        mergedCost: '~$93.00',
+        marketValue: '$284.40',
+        note: '金融/股息仓'
+      },
+      {
+        category: '高波动成长/金融科技',
+        name: 'Hims & Hers',
+        symbol: 'HIMS',
+        totalShares: '9',
+        webull: '1 / ~$27.70',
+        futu: '8 / ~$24.73',
+        mergedCost: '~$25.06',
+        marketValue: '$273.16',
+        note: '数字医疗成长股'
+      },
+      {
+        category: '高波动成长/金融科技',
+        name: '富途控股',
+        symbol: 'FUTU',
+        totalShares: '1',
+        webull: '1 / ~$102.00',
+        futu: '0',
+        mergedCost: '~$102.00',
+        marketValue: '$96.72',
+        note: '金融科技/券商股'
+      },
+      {
+        category: '太空主题',
+        name: 'Rocket Lab',
+        symbol: 'RKLB',
+        totalShares: '3',
+        webull: '3 / ~$105.47',
+        futu: '0',
+        mergedCost: '~$105.47',
+        marketValue: '$318.90',
+        note: '太空个股主仓'
+      },
+      {
+        category: '太空主题',
+        name: 'Space ETF',
+        symbol: 'SPCX',
+        totalShares: '3',
+        webull: '3 / ~$150.00',
+        futu: '0',
+        mergedCost: '~$150.00',
+        marketValue: '$642.51',
+        note: '太空ETF底仓'
+      },
+      {
+        category: '太空杠杆战术',
+        name: '2倍做多RKLB',
+        symbol: 'RKLX',
+        totalShares: '4',
+        webull: '4 / ~$58.07',
+        futu: '0',
+        mergedCost: '~$58.07',
+        marketValue: '$206.88',
+        note: '太空增强仓'
+      },
+      {
+        category: '杠杆/短线战术',
+        name: '3倍做多纳指100',
+        symbol: 'TQQQ',
+        totalShares: '4',
+        webull: '3 / ~$77.10',
+        futu: '1 / ~$77.00',
+        mergedCost: '~$77.08',
+        marketValue: '$327.89',
+        note: '不建议算宽基核心'
+      },
+      {
+        category: '杠杆/短线战术',
+        name: '2倍做多NVDA',
+        symbol: 'NVDX',
+        totalShares: '28',
+        webull: '8 / ~$19.69',
+        futu: '20 / ~$22.71',
+        mergedCost: '~$21.85',
+        marketValue: '$538.32',
+        note: '英伟达杠杆暴露偏高'
+      },
+      {
+        category: '杠杆/短线战术',
+        name: '2倍做多光通讯相关',
+        symbol: 'LITX',
+        totalShares: '2',
+        webull: '2 / ~$39.67',
+        futu: '0',
+        mergedCost: '~$39.67',
+        marketValue: '$74.42',
+        note: '小仓战术仓'
+      }
+    ];
+
+    const cashCards = [
+      { label: '股票 / ETF 市值', value: '$6,301.07', sub: 'Webull + Futu 合并后的持仓市值，不含现金。' },
+      { label: '现金', value: '$2,326.23', sub: 'Webull $1,824.81 + Futu ~ $501.42。' },
+      { label: '账户总资产', value: '$8,627.32', sub: '当前组合总资产规模。' }
+    ];
+
+    const categoryColorMap = new Map(categories.map((item) => [item.name, item.color]));
+    const categoryFillMap = new Map([
+      ['宽基指数', '#4bb6ff'],
+      ['核心科技', '#8f79ff'],
+      ['AI能源/新能源周期', '#ffb86b'],
+      ['防御/支付/金融', '#68e4b5'],
+      ['高波动成长/金融科技', '#ff7ad3'],
+      ['太空主题', '#58d9ff'],
+      ['太空杠杆战术', '#ff8b71'],
+      ['杠杆/短线战术', '#ffcd66']
+    ]);
+    const mapHoldings = holdings
+      .filter((item) => item.category !== '现金')
+      .map((item) => ({
+        ...item,
+        value: toCurrencyNumber(item.marketValue),
+        color: categoryColorMap.get(item.category) || 'linear-gradient(135deg, rgba(255, 116, 216, 0.95), rgba(161, 123, 255, 0.95))',
+        fill: categoryFillMap.get(item.category) || '#a17bff'
+      }))
+      .sort((left, right) => right.value - left.value);
+
+    const stackMain = document.getElementById('stackMain');
+    const sectorCards = document.getElementById('sectorCards');
+    const detailCards = document.getElementById('detailCards');
+    const tacticalTable = document.getElementById('tacticalTable');
+    const holdingsTable = document.getElementById('holdingsTable');
+
+    function pctWidth(text) {
+      return parseFloat(text.replace('%', ''));
+    }
+
+    function toNumber(text) {
+      return Number(String(text).replace(/[^0-9.]/g, '')) || 0;
+    }
+
+    function toCurrencyNumber(text) {
+      return Number(String(text).replace(/[$,~]/g, '').replace(/[^0-9.]/g, '')) || 0;
+    }
+
+    function toPercentText(value) {
+      return `${value.toFixed(1)}%`;
+    }
+
+    function sumValues(items) {
+      return items.reduce((sum, item) => sum + item.value, 0);
+    }
+
+    function worstAspect(row, sideLength) {
+      if (!row.length) {
+        return Infinity;
+      }
+
+      const sum = row.reduce((total, item) => total + item.area, 0);
+      const maxArea = Math.max(...row.map((item) => item.area));
+      const minArea = Math.min(...row.map((item) => item.area));
+      const sideSquared = sideLength * sideLength;
+      return Math.max((sideSquared * maxArea) / (sum * sum), (sum * sum) / (sideSquared * minArea));
+    }
+
+    function squarify(items, box) {
+      if (!items.length) {
+        return [];
+      }
+
+      const totalValue = sumValues(items);
+      const totalArea = box.width * box.height;
+      const areas = [...items]
+        .map((item) => ({
+          item,
+          area: totalValue ? (item.value / totalValue) * totalArea : 0
+        }))
+        .sort((left, right) => right.area - left.area);
+
+      const rects = [];
+      let remaining = areas.slice();
+      let currentBox = { ...box };
+
+      while (remaining.length) {
+        const row = [remaining.shift()];
+        const useHorizontal = currentBox.width >= currentBox.height;
+        const sideLength = useHorizontal ? currentBox.width : currentBox.height;
+
+        while (remaining.length) {
+          const candidate = row.concat(remaining[0]);
+          if (worstAspect(candidate, sideLength) <= worstAspect(row, sideLength)) {
+            row.push(remaining.shift());
+          } else {
+            break;
+          }
+        }
+
+        const rowArea = row.reduce((total, item) => total + item.area, 0);
+
+        if (useHorizontal) {
+          const rowHeight = currentBox.width ? rowArea / currentBox.width : 0;
+          let currentX = currentBox.x;
+          row.forEach((entry) => {
+            const width = rowHeight ? entry.area / rowHeight : 0;
+            rects.push({ item: entry.item, x: currentX, y: currentBox.y, width, height: rowHeight });
+            currentX += width;
+          });
+          currentBox = {
+            x: currentBox.x,
+            y: currentBox.y + rowHeight,
+            width: currentBox.width,
+            height: Math.max(0, currentBox.height - rowHeight)
+          };
+        } else {
+          const rowWidth = currentBox.height ? rowArea / currentBox.height : 0;
+          let currentY = currentBox.y;
+          row.forEach((entry) => {
+            const height = rowWidth ? entry.area / rowWidth : 0;
+            rects.push({ item: entry.item, x: currentBox.x, y: currentY, width: rowWidth, height });
+            currentY += height;
+          });
+          currentBox = {
+            x: currentBox.x + rowWidth,
+            y: currentBox.y,
+            width: Math.max(0, currentBox.width - rowWidth),
+            height: currentBox.height
+          };
+        }
+      }
+
+      return rects;
+    }
+
+    const stockValueLookup = new Map(
+      holdings.map((item) => [item.symbol, toCurrencyNumber(item.marketValue)])
+    );
+
+    stockValueLookup.set('Webull', 1824.81);
+    stockValueLookup.set('Futu', 501.42);
+
+    function getHoldingValue(symbol) {
+      return stockValueLookup.get(symbol) || 0;
+    }
+
+    function getHoldingPercent(symbol, sectorTotal) {
+      const value = getHoldingValue(symbol);
+      if (!sectorTotal) {
+        return 0;
+      }
+      return (value / sectorTotal) * 100;
+    }
+
+    function renderStack() {
+      stackMain.innerHTML = '';
+
+      const bounds = stackMain.getBoundingClientRect();
+      const width = Math.max(320, Math.floor(bounds.width || 0));
+      const height = width;
+      const pad = 14;
+      const tileGap = 8;
+
+      stackMain.style.height = `${height}px`;
+
+      const layout = squarify(mapHoldings, {
+        x: pad,
+        y: pad,
+        width: Math.max(0, width - pad * 2),
+        height: Math.max(0, height - pad * 2)
+      });
+      const investedTotal = sumValues(mapHoldings);
+
+      layout.forEach(({ item, x, y, width: rectWidth, height: rectHeight }) => {
+        const left = x + tileGap / 2;
+        const top = y + tileGap / 2;
+        const adjustedWidth = Math.max(1, rectWidth - tileGap);
+        const adjustedHeight = Math.max(1, rectHeight - tileGap);
+        const tile = document.createElement('article');
+        tile.className = 'map-tile';
+        tile.style.left = `${left}px`;
+        tile.style.top = `${top}px`;
+        tile.style.width = `${adjustedWidth}px`;
+        tile.style.height = `${adjustedHeight}px`;
+        tile.style.background = item.fill;
+
+        const stockPercent = investedTotal ? (item.value / investedTotal) * 100 : 0;
+        const readablePercent = toPercentText(stockPercent);
+        const showText = rectWidth > 140 && rectHeight > 104;
+
+        tile.innerHTML = `
+          <div class="map-tile-header">
+            <div>
+              <div class="map-tile-symbol">${item.symbol}</div>
+              ${showText ? `<div class="map-tile-name">${item.name}</div>` : ''}
+            </div>
+            <div class="map-tile-pct">${readablePercent}</div>
+          </div>
+          <div class="map-tile-bottom">
+            <div class="map-tile-bar"><span style="width:${Math.max(8, Math.min(100, stockPercent * 1.4))}%;"></span></div>
+            ${showText ? `<div class="map-tile-sub">${item.category} · ${item.marketValue} · ${item.totalShares} 股</div>` : ''}
+          </div>
+        `;
+
+        stackMain.appendChild(tile);
+      });
+
+    }
+
+    function renderSectorCards() {
+      categories.forEach((item) => {
+        const card = document.createElement('article');
+        card.className = 'card';
+        const sectorTotal = toCurrencyNumber(item.total);
+        const holdingsHtml = item.holdings.map((holding) => {
+          const percent = getHoldingPercent(holding.symbol, sectorTotal);
+          return `
+            <div class="holding holding-with-bar">
+              <div class="holding-bar-track">
+                <div class="holding-bar-fill" style="width:${Math.max(8, Math.min(100, percent))}%; background:${item.color};"></div>
+              </div>
+              <div class="holding-top">
+                <div class="holding-symbol">${holding.symbol}</div>
+                <div class="table-pill">${toPercentText(percent)}</div>
+              </div>
+              <div class="holding-meta">
+                <span>${holding.name}</span>
+                <span class="holding-note">${holding.cost}</span>
+              </div>
+              <div class="holding-bar-meta">
+                <span>${holding.share}</span>
+                <span>${toPercentText(percent)} of ${item.name}</span>
+              </div>
+            </div>
+          `;
+        }).join('');
+        card.innerHTML = `
+          <div class="card-head">
+            <div class="card-title-wrap">
+              <div class="card-icon">${item.icon}</div>
+              <div>
+                <h3 class="card-title">${item.name}</h3>
+                <div class="card-subtitle">${item.total}</div>
+              </div>
+            </div>
+            <div class="card-share">${item.share}</div>
+          </div>
+          <div class="holdings">${holdingsHtml}</div>
+        `;
+        sectorCards.appendChild(card);
+      });
+    }
+
+    function renderDetailCards() {
+      const groups = [
+        {
+          icon: '🛰',
+          name: '太空主题',
+          share: '11.1%',
+          subtitle: 'RKLB · SPCX',
+          holdings: [
+            { symbol: 'RKLB', name: 'Rocket Lab', share: '3 股', cost: '~$105.47' },
+            { symbol: 'SPCX', name: 'Space ETF', share: '3 股', cost: '~$150.00' }
+          ]
+        },
+        {
+          icon: '⚙',
+          name: '核心科技',
+          share: '20.8%',
+          subtitle: 'MSFT · NVDA · AAPL',
+          holdings: [
+            { symbol: 'MSFT', name: '微软', share: '2.75 股', cost: '~$399.20' },
+            { symbol: 'NVDA', name: '英伟达', share: '3 股', cost: '~$214.27' },
+            { symbol: 'AAPL', name: '苹果', share: '0.25 股', cost: '~$291.04' }
+          ]
+        },
+        {
+          icon: '💡',
+          name: '光通讯',
+          share: '0%',
+          subtitle: '不作为独立板块展示在当前页',
+          holdings: [
+            { symbol: 'LITX', name: '2倍做多光通讯相关', share: '2 股', cost: '~$39.67' },
+            { symbol: 'ENPH', name: 'Enphase Energy', share: '4 股', cost: '~$61.95' }
+          ]
+        },
+        {
+          icon: '🛡',
+          name: '防御/支付/金融',
+          share: '6.9%',
+          subtitle: 'V · MCD · HSBC',
+          holdings: [
+            { symbol: 'V', name: 'Visa', share: '0.5 股', cost: '~$325.60' },
+            { symbol: 'MCD', name: '麦当劳', share: '0.5 股', cost: '~$286.34' },
+            { symbol: 'HSBC', name: '汇丰控股', share: '3 股', cost: '~$93.00' }
+          ]
+        },
+        {
+          icon: '🧪',
+          name: '高波动成长/金融科技',
+          share: '4.3%',
+          subtitle: 'HIMS · FUTU',
+          holdings: [
+            { symbol: 'HIMS', name: 'Hims & Hers', share: '9 股', cost: '~$25.06' },
+            { symbol: 'FUTU', name: '富途控股', share: '1 股', cost: '~$102.00' }
+          ]
+        },
+        {
+          icon: '🚀',
+          name: '战术杠杆',
+          share: '13.3%',
+          subtitle: 'RKLX · TQQQ · NVDX · LITX',
+          holdings: [
+            { symbol: 'RKLX', name: '2倍做多RKLB', share: '4 股', cost: '~$58.07' },
+            { symbol: 'TQQQ', name: '3倍做多纳指100', share: '4 股', cost: '~$77.08' },
+            { symbol: 'NVDX', name: '2倍做多NVDA', share: '28 股', cost: '~$21.85' }
+          ]
+        },
+        {
+          icon: '💵',
+          name: '现金',
+          share: '27.0%',
+          subtitle: 'Webull + Futu',
+          holdings: [
+            { symbol: 'Webull', name: '现金', share: '$1,824.81', cost: '约 21.2% 账户总资产' },
+            { symbol: 'Futu', name: '现金', share: '~$501.42', cost: '约 5.8% 账户总资产' }
+          ]
+        }
+      ];
+
+      groups.forEach((group) => {
+        const card = document.createElement('article');
+        card.className = 'card';
+        const totalShares = group.holdings.reduce((sum, holding) => sum + getHoldingValue(holding.symbol), 0);
+        card.innerHTML = `
+          <div class="card-head">
+            <div class="card-title-wrap">
+              <div class="card-icon">${group.icon}</div>
+              <div>
+                <h3 class="card-title">${group.name}</h3>
+                <div class="card-subtitle">${group.subtitle}</div>
+              </div>
+            </div>
+            <div class="card-share">${group.share}</div>
+          </div>
+          <div class="holdings">
+            ${group.holdings.map((item) => {
+              const percent = totalShares ? (getHoldingValue(item.symbol) / totalShares) * 100 : 0;
+              return `
+                <div class="holding holding-with-bar">
+                  <div class="holding-bar-track">
+                    <div class="holding-bar-fill" style="width:${Math.max(8, Math.min(100, percent))}%; background:${group.icon === '🚀' ? 'linear-gradient(135deg, #ff74d8, #a17bff)' : 'linear-gradient(135deg, rgba(255, 116, 216, 0.85), rgba(161, 123, 255, 0.85))'};"></div>
+                  </div>
+                  <div class="holding-top">
+                    <div class="holding-symbol">${item.symbol}</div>
+                    <div class="table-pill">${toPercentText(percent)}</div>
+                  </div>
+                  <div class="holding-meta">
+                    <span>${item.name}</span>
+                    <span class="holding-note">${item.cost}</span>
+                  </div>
+                  <div class="holding-bar-meta">
+                    <span>${item.share}</span>
+                    <span>${toPercentText(percent)} of ${group.name}</span>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+        detailCards.appendChild(card);
+      });
+    }
+
+    function renderTacticalTable() {
+      tacticalHoldings.forEach((row) => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td><span class="table-pill">${row.symbol}</span></td>
+          <td>${row.type}</td>
+          <td>${row.leverage}</td>
+          <td>${row.totalShares}</td>
+          <td>${row.broker}</td>
+          <td>${row.cost}</td>
+          <td>${row.value}</td>
+          <td>${row.note}</td>
+        `;
+        tacticalTable.appendChild(tr);
+      });
+    }
+
+    function renderHoldingsTable() {
+      holdings.forEach((row) => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td>${row.category}</td>
+          <td>${row.name}</td>
+          <td><span class="table-pill">${row.symbol}</span></td>
+          <td>${row.totalShares}</td>
+          <td>${row.webull}</td>
+          <td>${row.futu}</td>
+          <td>${row.mergedCost}</td>
+          <td>${row.marketValue}</td>
+          <td>${row.note}</td>
+        `;
+        holdingsTable.appendChild(tr);
+      });
+    }
+
+    document.getElementById('revealButton').addEventListener('click', () => {
+      document.getElementById('stackMain').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
+    function renderAll() {
+      renderSectorCards();
+        renderTacticalTable();
+      window.requestAnimationFrame(renderStack);
+    }
+
+    renderAll();
+
+    let resizeTimer = null;
+    const scheduleStackRender = () => {
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        window.requestAnimationFrame(renderStack);
+      }, 120);
+    };
+
+    window.addEventListener('resize', scheduleStackRender);
+
+    if ('ResizeObserver' in window) {
+      const observer = new ResizeObserver(scheduleStackRender);
+      observer.observe(stackMain);
+    }
+  </script>
+</body>
+</html>
