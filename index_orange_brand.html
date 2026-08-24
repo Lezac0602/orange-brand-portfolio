@@ -1150,6 +1150,8 @@
           <p class="subhead">按板块分类展示你的合并持仓。页面采用与原站相近的深色玻璃质感布局，同时使用你的 Webull + Futu 数据重新组织了总览、持仓地图、板块配置和战术仓。</p>
           <div class="hero-actions">
             <button class="btn btn-primary" type="button" id="revealButton">查看持仓地图</button>
+            <button class="btn" type="button" id="syncWebullButton">同步 Webull</button>
+            <span class="section-note" id="webullStatus" role="status"></span>
           </div>
         </div>
         <aside class="hero-aside">
@@ -1205,41 +1207,14 @@
       <div class="section-head">
         <div>
           <h2 class="section-title">板块配置</h2>
-          <p class="section-note">占股票总仓位 108% 的比重，保持原页面的总览风格，但内容改成你的分类。</p>
+          <p class="section-note">板块占股票 / ETF 总市值的比重，合计 100%。</p>
         </div>
-        <div class="section-badge">总仓位 108%</div>
+        <div class="section-badge">股票仓位 100%</div>
       </div>
       <div class="cards" id="sectorCards"></div>
     </section>
 
     
-
-    <section class="section">
-      <div class="section-head">
-        <div>
-          <h2 class="section-title">杠杆与战术仓</h2>
-          <p class="section-note">这一块对应原页面的期权区域，但改成你实际持有的战术型杠杆仓位。</p>
-        </div>
-        <div class="section-badge">高波动仓位</div>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>标的</th>
-              <th>类型</th>
-              <th>倍数 / 方向</th>
-              <th>总股数</th>
-              <th>Webull / Futu</th>
-              <th>合并成本约</th>
-              <th>当前市值约</th>
-              <th>备注</th>
-            </tr>
-          </thead>
-          <tbody id="tacticalTable"></tbody>
-        </table>
-      </div>
-    </section>
 
     
 
@@ -1682,8 +1657,8 @@
 
       while (remaining.length) {
         const row = [remaining.shift()];
-        const useHorizontal = currentBox.width >= currentBox.height;
-        const sideLength = useHorizontal ? currentBox.width : currentBox.height;
+        const useHorizontal = currentBox.width <= currentBox.height;
+        const sideLength = Math.min(currentBox.width, currentBox.height);
 
         while (remaining.length) {
           const candidate = row.concat(remaining[0]);
@@ -1769,10 +1744,13 @@
       const investedTotal = sumValues(mapHoldings);
 
       layout.forEach(({ item, x, y, width: rectWidth, height: rectHeight }) => {
-        const left = x + tileGap / 2;
-        const top = y + tileGap / 2;
-        const adjustedWidth = Math.max(1, rectWidth - tileGap);
-        const adjustedHeight = Math.max(1, rectHeight - tileGap);
+        const gap = Math.min(tileGap, rectWidth / 4, rectHeight / 4);
+        const left = Math.max(pad, x + gap / 2);
+        const top = Math.max(pad, y + gap / 2);
+        const right = Math.min(width - pad, x + rectWidth - gap / 2);
+        const bottom = Math.min(height - pad, y + rectHeight - gap / 2);
+        const adjustedWidth = Math.max(2, right - left);
+        const adjustedHeight = Math.max(2, bottom - top);
         const tile = document.createElement('article');
         tile.className = 'map-tile';
         tile.style.left = `${left}px`;
@@ -1783,20 +1761,23 @@
 
         const stockPercent = investedTotal ? (item.value / investedTotal) * 100 : 0;
         const readablePercent = toPercentText(stockPercent);
-        const showText = rectWidth > 140 && rectHeight > 104;
+        const showDetails = adjustedWidth > 140 && adjustedHeight > 104;
+        const showPercent = adjustedWidth > 88 && adjustedHeight > 48;
+        tile.style.padding = adjustedWidth < 90 || adjustedHeight < 62 ? '7px' : '14px';
+        tile.title = `${item.symbol} · ${item.name} · ${item.marketValue} · ${item.totalShares} 股`;
 
         tile.innerHTML = `
           <div class="map-tile-header">
             <div>
               <div class="map-tile-symbol">${item.symbol}</div>
-              ${showText ? `<div class="map-tile-name">${item.name}</div>` : ''}
+              ${showDetails ? `<div class="map-tile-name">${item.name}</div>` : ''}
             </div>
-            <div class="map-tile-pct">${readablePercent}</div>
+            ${showPercent ? `<div class="map-tile-pct">${readablePercent}</div>` : ''}
           </div>
-          <div class="map-tile-bottom">
+          ${adjustedHeight > 72 ? `<div class="map-tile-bottom">
             <div class="map-tile-bar"><span style="width:${Math.max(8, Math.min(100, stockPercent * 1.4))}%;"></span></div>
-            ${showText ? `<div class="map-tile-sub">${item.category} · ${item.marketValue} · ${item.totalShares} 股</div>` : ''}
-          </div>
+            ${showDetails ? `<div class="map-tile-sub">${item.category} · ${item.marketValue} · ${item.totalShares} 股</div>` : ''}
+          </div>` : ''}
         `;
 
         stackMain.appendChild(tile);
@@ -2010,7 +1991,6 @@
 
     function renderAll() {
       renderSectorCards();
-        renderTacticalTable();
       window.requestAnimationFrame(renderStack);
     }
 
@@ -2031,5 +2011,6 @@
       observer.observe(stackMain);
     }
   </script>
+  <script src="portfolio-sync.js"></script>
 </body>
 </html>

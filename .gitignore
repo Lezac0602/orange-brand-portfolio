@@ -1,0 +1,8 @@
+.webull-token/
+.webull.ini
+.webull-positions.json
+.webull-cost-basis.json
+__pycache__/
+conf/
+webull_trade_sdk.log*
+.vscode/
