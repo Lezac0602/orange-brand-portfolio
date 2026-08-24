@@ -428,7 +428,9 @@ class Server(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
-    server = Server(("127.0.0.1", 8000), Handler)
+    in_codespaces = bool(os.environ.get("CODESPACES"))
+    server = Server(("0.0.0.0" if in_codespaces else "127.0.0.1", 8000), Handler)
     print("投资地图已启动：http://127.0.0.1:8000")
-    threading.Timer(0.5, webbrowser.open, args=("http://127.0.0.1:8000/index.html?webull=1",)).start()
+    if not in_codespaces:
+        threading.Timer(0.5, webbrowser.open, args=("http://127.0.0.1:8000/index.html?webull=1",)).start()
     server.serve_forever()
