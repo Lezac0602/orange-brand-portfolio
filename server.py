@@ -22,7 +22,7 @@ from webull.trade.request.v2.get_account_balance_request import AccountBalanceRe
 
 ROOT = Path(__file__).resolve().parent
 config = configparser.ConfigParser()
-config.read(ROOT / ".webull.ini", encoding="utf-8")
+config.read([ROOT / ".webull.ini", ROOT / ".portfolio.ini"], encoding="utf-8")
 trade_client = None
 trade_client_lock = threading.Lock()
 POSITIONS_CACHE = ROOT / ".webull-positions.json"
@@ -35,8 +35,12 @@ LOGIN_PAGE = """<!doctype html>
 <form method="post" action="/login"><h1>持仓地图</h1><p>请输入访问密码</p>{error}<input name="password" type="password" autocomplete="current-password" autofocus required><button type="submit">进入</button></form></html>"""
 
 
+def access_setting(environment_name, config_name):
+    return os.environ.get(environment_name) or config.get("access", config_name, fallback="")
+
+
 def view_password():
-    return os.environ.get("PORTFOLIO_VIEW_PASSWORD", "")
+    return access_setting("PORTFOLIO_VIEW_PASSWORD", "view_password")
 
 
 def session_token(password):
@@ -500,7 +504,7 @@ if __name__ == "__main__":
     in_codespaces = bool(os.environ.get("CODESPACES"))
     server = Server(("0.0.0.0" if in_codespaces else "127.0.0.1", 8000), Handler)
     local_url = "http://127.0.0.1:8000/index.html?webull=1"
-    launch_url = os.environ.get("CODESPACES_PORTFOLIO_URL") or local_url
+    launch_url = access_setting("CODESPACES_PORTFOLIO_URL", "codespaces_url") or local_url
     print(f"投资地图已启动：{launch_url}")
     if not in_codespaces:
         threading.Timer(0.5, webbrowser.open, args=(launch_url,)).start()

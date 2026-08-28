@@ -1,5 +1,6 @@
 .webull-token/
 .webull.ini
+.portfolio.ini
 .webull-positions.json
 .webull-cost-basis.json
 __pycache__/
