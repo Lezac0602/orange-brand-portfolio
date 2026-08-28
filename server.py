@@ -1,16 +1,19 @@
 import configparser
+import hmac
 import json
 import os
 import re
+import secrets
 import threading
 import time
 import webbrowser
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from webull.core.client import ApiClient
 from webull.trade.trade_client import TradeClient
@@ -24,6 +27,20 @@ trade_client = None
 trade_client_lock = threading.Lock()
 POSITIONS_CACHE = ROOT / ".webull-positions.json"
 COST_BASELINE = ROOT / ".webull-cost-basis.json"
+
+
+LOGIN_PAGE = """<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>持仓地图</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#101827;color:#e5e7eb;font:16px system-ui}form{width:min(320px,calc(100vw - 48px));padding:32px;background:#1f2937;border-radius:16px}input,button{box-sizing:border-box;width:100%;padding:12px;margin-top:12px;border-radius:8px;border:0}button{background:#f59e0b;font-weight:700;cursor:pointer}.error{color:#fca5a5}</style>
+<form method="post" action="/login"><h1>持仓地图</h1><p>请输入访问密码</p>{error}<input name="password" type="password" autocomplete="current-password" autofocus required><button type="submit">进入</button></form></html>"""
+
+
+def view_password():
+    return os.environ.get("PORTFOLIO_VIEW_PASSWORD", "")
+
+
+def session_token(password):
+    return hmac.new(password.encode(), b"portfolio-view", "sha256").hexdigest()
 
 
 def get_trade_client():
@@ -393,8 +410,60 @@ class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=ROOT, **kwargs)
 
+    def _is_authenticated(self):
+        password = view_password()
+        if not password:
+            return False
+        cookies = SimpleCookie()
+        cookies.load(self.headers.get("Cookie", ""))
+        token = cookies.get("portfolio_session")
+        return bool(token and secrets.compare_digest(token.value, session_token(password)))
+
+    def _show_login(self, error=""):
+        message = f'<p class="error">{error}</p>' if error else ""
+        payload = LOGIN_PAGE.replace("{error}", message).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _redirect_to_login(self):
+        self.send_response(303)
+        self.send_header("Location", "/login")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def do_POST(self):
+        if urlsplit(self.path).path != "/login":
+            self.send_error(404)
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        if length > 1024:
+            self._show_login("密码无效")
+            return
+        password = parse_qs(self.rfile.read(length).decode()).get("password", [""])[0]
+        expected = view_password()
+        if not expected or not secrets.compare_digest(password, expected):
+            self._show_login("密码错误")
+            return
+
+        cookie = f"portfolio_session={session_token(expected)}; HttpOnly; SameSite=Lax; Path=/"
+        if os.environ.get("CODESPACES"):
+            cookie += "; Secure"
+        self.send_response(303)
+        self.send_header("Set-Cookie", cookie)
+        self.send_header("Location", "/index.html?webull=1")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
     def do_GET(self):
         self.path = urlsplit(self.path).path
+        if self.path == "/login":
+            return self._show_login("请先设置 PORTFOLIO_VIEW_PASSWORD" if not view_password() else "")
+        if not self._is_authenticated():
+            return self._redirect_to_login()
         if self.path == "/":
             self.path = "/index.html"
         if self.path in {"/index.html", "/index_orange_brand.html", "/portfolio-sync.js"}:

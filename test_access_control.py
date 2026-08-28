@@ -1,0 +1,30 @@
+import os
+import threading
+from http.client import HTTPConnection
+
+os.environ["PORTFOLIO_VIEW_PASSWORD"] = "test-password"
+
+from server import Handler, Server
+
+
+server = Server(("127.0.0.1", 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+connection = HTTPConnection("127.0.0.1", server.server_port)
+
+connection.request("GET", "/index.html")
+response = connection.getresponse()
+assert response.status == 303 and response.getheader("Location") == "/login"
+response.read()
+
+connection.request("POST", "/login", "password=test-password", {"Content-Type": "application/x-www-form-urlencoded"})
+response = connection.getresponse()
+cookie = response.getheader("Set-Cookie")
+assert response.status == 303 and cookie and "HttpOnly" in cookie
+response.read()
+
+connection.request("GET", "/index.html", headers={"Cookie": cookie})
+response = connection.getresponse()
+assert response.status == 200 and "持仓全景图" in response.read().decode()
+
+server.shutdown()
+print("access control check passed")
