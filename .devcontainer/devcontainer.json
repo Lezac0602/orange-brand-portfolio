@@ -1,6 +1,11 @@
 {
   "name": "Webull Portfolio",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "features": {
+    "ghcr.io/devcontainers/features/sshd:1": {
+      "version": "latest"
+    }
+  },
   "postCreateCommand": "sudo apt-get update && sudo apt-get install -y python3-pip && python3 -m pip install --break-system-packages -r requirements.txt",
   "postStartCommand": "cd ${containerWorkspaceFolder} && nohup python3 server.py >/tmp/portfolio-server.log 2>&1 &",
   "forwardPorts": [8000],
