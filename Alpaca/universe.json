@@ -1,0 +1,48 @@
+{
+  "settings": {
+    "min_price": 2.0,
+    "min_average_dollar_volume_20d": 5000000,
+    "max_intraday_symbols": 25,
+    "daily_refresh_seconds": 900,
+    "intraday_refresh_seconds": 5
+  },
+  "sector_etfs": {
+    "XLK": {"name": "Technology", "name_zh": "科技"},
+    "XLF": {"name": "Financials", "name_zh": "金融"},
+    "XLE": {"name": "Energy", "name_zh": "能源"},
+    "XLI": {"name": "Industrials", "name_zh": "工业"},
+    "XLV": {"name": "Healthcare", "name_zh": "医疗"},
+    "XLY": {"name": "Consumer Discretionary", "name_zh": "可选消费"},
+    "XLP": {"name": "Consumer Staples", "name_zh": "必需消费"},
+    "XLU": {"name": "Utilities", "name_zh": "公用事业"},
+    "XLB": {"name": "Materials", "name_zh": "原材料"},
+    "XLRE": {"name": "Real Estate", "name_zh": "房地产"},
+    "XLC": {"name": "Communication Services", "name_zh": "通信"}
+  },
+  "themes": {
+    "Semiconductor": {"primary_sector": "Technology", "sub_industry": "Semiconductor", "symbols": ["NVDA", "AMD", "AVGO", "QCOM", "MU", "MRVL", "INTC", "ARM", "TSM", "ASML"]},
+    "Space": {"primary_sector": "Industrials", "sub_industry": "Aerospace", "symbols": ["RKLB", "LUNR", "ASTS", "RDW", "PL", "SPCE", "BA", "LMT", "NOC", "AVAV"]},
+    "Aerospace & Defense": {"primary_sector": "Industrials", "sub_industry": "Aerospace & Defense", "symbols": ["LMT", "NOC", "RTX", "GD", "BA", "HII", "TDG", "HEI", "AVAV", "KTOS"]},
+    "AI Infrastructure": {"primary_sector": "Technology", "sub_industry": "AI Infrastructure", "symbols": ["NVDA", "AMD", "AVGO", "MRVL", "ANET", "DELL", "SMCI", "VRT", "ETN", "MU"]},
+    "Software": {"primary_sector": "Technology", "sub_industry": "Software", "symbols": ["MSFT", "ORCL", "CRM", "NOW", "ADBE", "INTU", "PANW", "CRWD", "DDOG", "SNOW"]},
+    "Biotech": {"primary_sector": "Healthcare", "sub_industry": "Biotechnology", "symbols": ["AMGN", "GILD", "VRTX", "REGN", "BIIB", "MRNA", "BNTX", "CRSP", "ILMN", "ALNY"]},
+    "Digital Health": {"primary_sector": "Healthcare", "sub_industry": "Digital Health", "symbols": ["HIMS", "TDOC", "DOCS", "TEM", "GH", "VEEV", "HQY", "CLOV", "AMWL", "SDGR"]},
+    "Banks": {"primary_sector": "Financials", "sub_industry": "Banks", "symbols": ["JPM", "BAC", "WFC", "C", "GS", "MS", "PNC", "USB", "TFC", "BK"]},
+    "Clean Energy": {"primary_sector": "Utilities", "sub_industry": "Clean Energy", "symbols": ["FSLR", "ENPH", "NEE", "BE", "PLUG", "RUN", "CSIQ", "NOVA", "FLNC", "STEM"]},
+    "Oil & Gas Exploration": {"primary_sector": "Energy", "sub_industry": "Oil & Gas Exploration", "symbols": ["XOM", "CVX", "COP", "EOG", "OXY", "DVN", "FANG", "APA", "EQT", "CTRA"]},
+    "Homebuilders": {"primary_sector": "Consumer Discretionary", "sub_industry": "Homebuilding", "symbols": ["DHI", "LEN", "PHM", "NVR", "TOL", "KBH", "TMHC", "MTH", "GRBK", "CCS"]},
+    "Retail": {"primary_sector": "Consumer Discretionary", "sub_industry": "Retail", "symbols": ["WMT", "COST", "AMZN", "TGT", "HD", "LOW", "TJX", "ROST", "DG", "DLTR"]},
+    "Gold": {"primary_sector": "Materials", "sub_industry": "Gold", "symbols": ["NEM", "GOLD", "AEM", "KGC", "AU", "GFI", "HMY", "RGLD", "WPM", "FNV"]},
+    "Silver": {"primary_sector": "Materials", "sub_industry": "Silver", "symbols": ["PAAS", "AG", "HL", "CDE", "MAG", "EXK", "FSM", "SILV", "WPM", "BVN"]},
+    "Crypto": {"primary_sector": "Financials", "sub_industry": "Crypto", "symbols": ["COIN", "MSTR", "MARA", "RIOT", "CLSK", "HUT", "IREN", "CIFR", "BTDR", "HOOD"]}
+  },
+  "stock_overrides": {
+    "RKLB": {"primary_sector": "Industrials", "sub_industry": "Aerospace", "theme_tags": ["Space"]},
+    "NVDA": {"primary_sector": "Technology", "sub_industry": "Semiconductor", "theme_tags": ["Semiconductor", "AI Infrastructure"]},
+    "HIMS": {"primary_sector": "Healthcare", "sub_industry": "Digital Health", "theme_tags": ["Digital Health"]},
+    "ETN": {"primary_sector": "Industrials", "sub_industry": "Electrical Equipment", "theme_tags": ["AI Infrastructure"]},
+    "NEE": {"primary_sector": "Utilities", "sub_industry": "Electric Utilities", "theme_tags": ["Clean Energy"]},
+    "WPM": {"primary_sector": "Materials", "sub_industry": "Precious Metals", "theme_tags": ["Gold", "Silver"]},
+    "HOOD": {"primary_sector": "Financials", "sub_industry": "Capital Markets", "theme_tags": ["Crypto"]}
+  }
+}

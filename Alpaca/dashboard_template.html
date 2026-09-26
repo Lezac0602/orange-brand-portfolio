@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orange · 动态市场雷达</title>
+  <style>
+    :root { --bg:#0a0c13; --panel:rgba(18,21,34,.92); --line:rgba(255,255,255,.075); --text:#f6f7ff; --muted:rgba(228,233,255,.68); --muted2:rgba(228,233,255,.48); --pink:#ff74d8; --violet:#a17bff; --cyan:#7be9ff; --green:#78f0c3; --red:#ff8686; --gold:#ffcc74; --shadow:0 24px 60px rgba(0,0,0,.44); color-scheme:dark; }
+    * { box-sizing:border-box; }
+    html,body { margin:0; min-height:100%; }
+    body { background:radial-gradient(circle at 15% 12%,rgba(255,95,215,.16),transparent 20%),radial-gradient(circle at 85% 10%,rgba(58,229,255,.14),transparent 18%),linear-gradient(180deg,#080b12,#0b0d14 38%,#090b11); color:var(--text); font-family:"Segoe UI Variable","PingFang SC","Microsoft YaHei",sans-serif; }
+    body::before { content:""; position:fixed; inset:0; pointer-events:none; opacity:.45; background-image:linear-gradient(rgba(255,255,255,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.035) 1px,transparent 1px); background-size:72px 72px; mask-image:linear-gradient(180deg,rgba(0,0,0,.22),transparent 82%); }
+    .app { position:relative; z-index:1; max-width:1380px; margin:auto; padding:24px 20px 52px; }
+    .hero,.section { border:1px solid var(--line); box-shadow:var(--shadow); backdrop-filter:blur(18px); }
+    .hero { overflow:hidden; border-radius:32px; padding:26px; background:linear-gradient(135deg,rgba(255,116,216,.2),rgba(161,123,255,.08) 28%,rgba(10,12,19,.94) 66%),linear-gradient(180deg,rgba(16,19,31,.98),rgba(14,16,25,.98)); }
+    .hero-grid { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(420px,.9fr); gap:24px; align-items:end; }
+    .brand { display:flex; align-items:center; gap:14px; margin-bottom:20px; }
+    .logo { display:grid; place-items:center; width:56px; height:56px; border-radius:18px; font-size:25px; font-weight:900; background:linear-gradient(145deg,#ff8cdc,#a17bff 42%,#5fdcff 84%); box-shadow:0 14px 26px rgba(122,115,255,.28); }
+    .brand strong { display:block; font-size:18px; } .brand small { color:var(--muted); font-size:12px; }
+    h1 { margin:0; font-size:clamp(38px,5vw,62px); letter-spacing:-.04em; line-height:1.04; }
+    h1 span { color:#ffe3f8; } .subtitle { color:var(--muted); line-height:1.6; }
+    .meta { display:flex; flex-wrap:wrap; gap:9px; margin-top:20px; }
+    .pill,.badge { display:inline-flex; align-items:center; gap:7px; padding:8px 12px; border:1px solid rgba(255,255,255,.09); border-radius:999px; background:rgba(255,255,255,.05); color:var(--muted); font-size:12px; }
+    .dot { width:7px; height:7px; border-radius:50%; background:var(--gold); } .dot.ready { background:var(--green); box-shadow:0 0 12px var(--green); } .dot.degraded { background:var(--red); }
+    .hero-stats { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+    .stat,.candidate { padding:17px; border:1px solid rgba(255,255,255,.08); border-radius:18px; background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.025)); }
+    .stat-label { color:var(--muted2); font-size:11px; letter-spacing:.1em; } .stat-value { display:block; margin-top:10px; font-size:24px; font-weight:800; } .stat-sub { display:block; margin-top:5px; color:var(--muted); font-size:12px; }
+    .section { margin-top:22px; border-radius:28px; overflow:hidden; background:linear-gradient(180deg,rgba(18,21,33,.9),rgba(11,13,20,.94)); }
+    .section-head { display:flex; align-items:end; justify-content:space-between; gap:15px; padding:23px 23px 0; }
+    .section-head h2 { margin:0; font-size:22px; } .section-head p { margin:7px 0 0; color:var(--muted); font-size:13px; }
+    .table-wrap { overflow-x:auto; padding:18px 22px 22px; }
+    table { width:100%; border-collapse:collapse; text-align:left; min-width:980px; font-size:13px; }
+    th { padding:12px 14px; color:var(--muted2); font-size:11px; letter-spacing:.06em; border-bottom:1px solid var(--line); white-space:nowrap; }
+    td { padding:14px; border-bottom:1px solid rgba(255,255,255,.055); white-space:nowrap; } tbody tr:hover { background:rgba(255,255,255,.035); }
+    .symbol { font-weight:800; font-size:15px; } .symbol small { display:block; color:var(--muted2); font-size:11px; font-weight:400; margin-top:3px; }
+    .regime { display:inline-block; padding:6px 10px; border-radius:999px; font-size:11px; font-weight:700; } .up { background:rgba(120,240,195,.12); color:var(--green); } .high { background:rgba(255,204,116,.12); color:var(--gold); } .recover { background:rgba(123,233,255,.12); color:var(--cyan); } .down { background:rgba(255,134,134,.12); color:var(--red); }
+    .positive { color:var(--green); } .negative { color:var(--red); } .quiet { color:var(--muted2); }
+    .scanner-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; padding:18px 22px 22px; }
+    .scanner-column h3 { margin:0 0 10px; font-size:13px; color:var(--muted); } .candidate { padding:13px; margin-top:8px; } .candidate-head { display:flex; justify-content:space-between; font-weight:800; } .candidate-head span:last-child { color:var(--pink); } .candidate p { margin:6px 0 0; color:var(--muted2); font-size:11px; line-height:1.45; }
+    .error { margin:16px 22px 0; padding:12px 14px; border:1px solid rgba(255,134,134,.24); border-radius:12px; color:var(--red); background:rgba(255,134,134,.07); font-size:12px; }
+    .foot { display:flex; justify-content:space-between; gap:16px; color:var(--muted2); font-size:12px; line-height:1.5; margin:22px 4px 0; }
+    @media(max-width:1050px){ .hero-grid{grid-template-columns:1fr}.scanner-grid{grid-template-columns:repeat(2,1fr)} }
+    @media(max-width:620px){ .app{padding:12px}.hero{padding:20px}.hero-stats,.scanner-grid{grid-template-columns:1fr}.section-head{align-items:start;flex-wrap:wrap}.table-wrap,.scanner-grid{padding:14px}.foot{flex-direction:column} }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <section class="hero">
+      <div class="hero-grid">
+        <div>
+          <div class="brand"><div class="logo">O</div><div><strong>Orange · 市场雷达</strong><small>DYNAMIC ALPACA MARKET MONITOR</small></div></div>
+          <h1>市场 → 主题 →<br><span>股票 → 日内信号</span></h1>
+          <p class="subtitle">SIP 历史广度与评分，结合 IEX 日内候选监控。</p>
+          <div class="meta" id="meta"><span class="pill"><span class="dot"></span>正在连接后端</span></div>
+        </div>
+        <div class="hero-stats" id="market-stats"><div class="stat"><span class="stat-label">状态</span><strong class="stat-value">加载中</strong><span class="stat-sub">首次计算可能需要一些时间</span></div></div>
+      </div>
+    </section>
+
+    <section class="section" id="groups">
+      <div class="section-head"><div><h2>SECTOR / THEME</h2><p>11 个 GICS 行业 ETF + 15 个主题；按 Cycle Score 排序</p></div><span class="badge" id="coverage">等待日线</span></div>
+      <div id="errors"></div>
+      <div class="table-wrap"><table><thead><tr><th>层级</th><th>板块 / 主题</th><th>周期</th><th>Cycle</th><th>Breadth</th><th>RS</th><th>20D</th><th>60D</th><th>&gt;MA20</th><th>&gt;MA50</th><th>&gt;MA200</th><th>新高 / 新低</th><th>RV20</th><th>Volume</th></tr></thead><tbody id="group-rows"></tbody></table></div>
+    </section>
+
+    <section class="section" id="scanner">
+      <div class="section-head"><div><h2>STOCK SCANNER</h2><p>主题成分股 → 流动性过滤 → 自动指标 → 候选分类</p></div><span class="badge">自动股票池</span></div>
+      <div class="scanner-grid" id="scanner-grid"></div>
+    </section>
+
+    <section class="section" id="intraday">
+      <div class="section-head"><div><h2>INTRADAY</h2><p>IEX 单交易所：latest trade / quote / VWAP / ORB / RVOL</p></div><span class="badge" id="intraday-time">等待 IEX</span></div>
+      <div class="table-wrap"><table><thead><tr><th>股票</th><th>最新成交</th><th>买 / 卖</th><th>VWAP</th><th>当日高 / 低</th><th>OR 高 / 低</th><th>RVOL</th><th>候选信号</th></tr></thead><tbody id="intraday-rows"></tbody></table></div>
+    </section>
+    <p class="foot"><span>历史与评分：SIP 已完成日线；日内：IEX 单交易所事件和分钟线。</span><span>仅供市场监控，不执行交易，也不构成投资建议。</span></p>
+  </main>
+  <script>
+    const h = value => String(value ?? "—").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+    const n = (value, digits=1) => value == null ? "—" : Number(value).toFixed(digits);
+    const pct = value => value == null ? "—" : `${value >= 0 ? "+" : ""}${n(value)}%`;
+    const tone = value => value >= 0 ? "positive" : "negative";
+    const when = value => value ? new Date(value).toLocaleString("zh-CN", {hour12:false}) : "等待更新";
+    const regimeClass = value => ({"上升":"up","高位震荡":"high","筑底恢复":"recover","转弱":"down"}[value] || "down");
+    const stat = (label, value, sub) => `<div class="stat"><span class="stat-label">${h(label)}</span><strong class="stat-value">${h(value)}</strong><span class="stat-sub">${h(sub)}</span></div>`;
+
+    function render(data) {
+      const status = data.status || "loading";
+      document.querySelector("#meta").innerHTML = `<span class="pill"><span class="dot ${h(status)}"></span>${h(status)}</span><span class="pill">SIP ${h(when(data.daily_updated_at))}</span><span class="pill">IEX ${h(when(data.intraday_updated_at))}</span>`;
+      const market = Object.fromEntries((data.market || []).map(row => [row.symbol, row]));
+      const strongest = [...(data.groups || [])].sort((a,b) => (b.cycle_score || 0) - (a.cycle_score || 0))[0];
+      document.querySelector("#market-stats").innerHTML = ["SPY","QQQ"].map(symbol => {
+        const row = market[symbol]; return stat(`${symbol} · MARKET`, row?.regime || "—", row ? `20D ${pct(row.return20_pct)} · 52周 ${n(row.position52_pct,0)}%` : "暂无 SIP 日线");
+      }).join("") + stat("最强板块 / 主题", strongest?.name || "—", strongest ? `Cycle ${n(strongest.cycle_score,0)} · RS ${n(strongest.relative_strength_score,0)}` : "等待评分") + stat("扫描候选", (data.scanner || []).length, `日内监控 ${(data.intraday || []).length} 只`);
+
+      const coverage = data.coverage || {};
+      document.querySelector("#coverage").textContent = `${coverage.calculated || 0} / ${coverage.configured || 0} 有效`;
+      document.querySelector("#errors").innerHTML = Object.entries(data.errors || {}).map(([key,value]) => `<div class="error">${h(key)}：${h(value)}</div>`).join("");
+      document.querySelector("#group-rows").innerHTML = (data.groups || []).map(row => `<tr><td>${h(row.kind)}</td><td class="symbol">${h(row.symbol || row.name)}<small>${h(row.name)} · ${h(row.member_count)} constituents</small></td><td><span class="regime ${regimeClass(row.cycle)}">${h(row.cycle)}</span></td><td>${n(row.cycle_score,0)}</td><td>${n(row.breadth_score,0)}</td><td>${n(row.relative_strength_score,0)}</td><td class="${tone(row.return20_pct)}">${pct(row.return20_pct)}</td><td class="${tone(row.return60_pct)}">${pct(row.return60_pct)}</td><td>${n(row.pct_above_ma20,0)}%</td><td>${n(row.pct_above_ma50,0)}%</td><td>${n(row.pct_above_ma200,0)}%</td><td>${h(row.new_high20_count)} / ${h(row.new_low20_count)}</td><td>${n(row.rv20_pct)}%</td><td>${n(row.volume_trend,2)}x</td></tr>`).join("") || `<tr><td colspan="14" class="quiet">正在获取 SIP 历史数据…</td></tr>`;
+
+      const categories = ["Momentum","Low / Recovery","Breakout","Weakening"];
+      document.querySelector("#scanner-grid").innerHTML = categories.map(category => {
+        const rows = (data.scanner || []).filter(row => row.category === category);
+        return `<div class="scanner-column"><h3>${h(category)} · ${rows.length}</h3>${rows.map(row => `<article class="candidate"><div class="candidate-head"><span>${h(row.symbol)}</span><span>${h(row.score)}</span></div><p>${h((row.theme_tags || []).join(" / "))}<br>20D ${pct(row.return20_pct)} · RS ${pct(row.rs20_pct)} · Vol ${n(row.volume_trend,2)}x</p></article>`).join("") || `<p class="quiet">暂无候选</p>`}</div>`;
+      }).join("");
+
+      document.querySelector("#intraday-time").textContent = `IEX ${when(data.intraday_updated_at)}`;
+      document.querySelector("#intraday-rows").innerHTML = (data.intraday || []).map(row => `<tr><td class="symbol">${h(row.symbol)}<small>${h(row.session || row.status)}</small></td><td>${row.trade_price == null ? "—" : "$"+n(row.trade_price,2)}</td><td>${n(row.bid,2)} / ${n(row.ask,2)}</td><td>${n(row.vwap,2)}</td><td>${n(row.high,2)} / ${n(row.low,2)}</td><td>${n(row.opening_high,2)} / ${n(row.opening_low,2)}</td><td>${row.iex_relative_volume == null ? "—" : n(row.iex_relative_volume,2)+"x"}</td><td class="${row.signals ? "positive" : "quiet"}">${h(row.signals || "—")}</td></tr>`).join("") || `<tr><td colspan="8" class="quiet">等待扫描器选择日内股票…</td></tr>`;
+    }
+
+    async function refresh() {
+      try { const response = await fetch("/api/dashboard", {cache:"no-store"}); if (!response.ok) throw new Error(`HTTP ${response.status}`); render(await response.json()); }
+      catch (error) { document.querySelector("#meta").innerHTML = `<span class="pill"><span class="dot degraded"></span>后端连接失败：${h(error.message)}</span>`; }
+    }
+    refresh(); setInterval(refresh, 5000);
+  </script>
+</body>
+</html>
