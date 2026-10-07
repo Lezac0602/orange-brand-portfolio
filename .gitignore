@@ -3,6 +3,8 @@
 .portfolio.ini
 .webull-positions.json
 .webull-cost-basis.json
+.futu.ini
+.futu-positions.json
 __pycache__/
 conf/
 webull_trade_sdk.log*

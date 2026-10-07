@@ -1,1 +1,2 @@
 webull-openapi-python-sdk==2.0.11
+futu-api==10.11.7108

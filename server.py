@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import threading
 import time
 import webbrowser
@@ -22,11 +23,12 @@ from webull.trade.request.v2.get_account_balance_request import AccountBalanceRe
 
 ROOT = Path(__file__).resolve().parent
 config = configparser.ConfigParser()
-config.read([ROOT / ".webull.ini", ROOT / ".portfolio.ini"], encoding="utf-8")
+config.read([ROOT / ".webull.ini", ROOT / ".futu.ini", ROOT / ".portfolio.ini"], encoding="utf-8")
 trade_client = None
 trade_client_lock = threading.Lock()
 POSITIONS_CACHE = ROOT / ".webull-positions.json"
 COST_BASELINE = ROOT / ".webull-cost-basis.json"
+FUTU_CACHE = ROOT / ".futu-positions.json"
 
 
 LOGIN_PAGE = """<!doctype html>
@@ -86,7 +88,7 @@ def normalize_positions(accounts):
     return positions
 
 
-def get_futu_portfolio():
+def get_futu_portfolio_snapshot():
     text = (ROOT / "futu.md").read_text(encoding="utf-8")
     positions = []
     for line in text.splitlines():
@@ -106,6 +108,162 @@ def get_futu_portfolio():
 
     cash = re.search(r"现金金额：\s*\$([0-9,.]+)", text)
     return positions, str(Decimal(cash.group(1).replace(",", "")) if cash else Decimal("0"))
+
+
+def get_futu_setting(environment_name, config_name, fallback=""):
+    return os.environ.get(environment_name) or config.get("futu", config_name, fallback=fallback)
+
+
+def normalize_futu_symbol(code):
+    code = str(code or "").upper()
+    return code.split(".", 1)[1] if "." in code else code
+
+
+def get_futu_cached_portfolio():
+    if FUTU_CACHE.exists():
+        cached = json.loads(FUTU_CACHE.read_text(encoding="utf-8"))
+        return cached.get("positions", []), str(cached.get("cash_usd", "0"))
+    return get_futu_portfolio_snapshot()
+
+
+def get_futu_portfolio_live():
+    try:
+        from futu import (
+            Currency,
+            OpenSecTradeContext,
+            RET_OK,
+            SecurityFirm,
+            TrdEnv,
+            TrdMarket,
+        )
+    except ImportError as error:
+        raise RuntimeError("futu-api is not installed; run pip install -r requirements.txt") from error
+
+    host = get_futu_setting("FUTU_HOST", "host", "127.0.0.1")
+    port = int(get_futu_setting("FUTU_PORT", "port", "11111"))
+    market_name = get_futu_setting("FUTU_MARKET", "market", "US").upper()
+    firm_name = get_futu_setting("FUTU_SECURITY_FIRM", "security_firm", "FUTUSECURITIES").upper()
+    env_name = get_futu_setting("FUTU_TRD_ENV", "trd_env", "REAL").upper()
+    currency_name = get_futu_setting("FUTU_CURRENCY", "currency", "USD").upper()
+    configured_acc_id = get_futu_setting("FUTU_ACC_ID", "acc_id", "").strip()
+
+    try:
+        with socket.create_connection((host, port), timeout=0.5):
+            pass
+    except OSError as error:
+        raise RuntimeError(f"FutuOpenD is not reachable at {host}:{port}") from error
+
+    try:
+        market = getattr(TrdMarket, market_name)
+        security_firm = getattr(SecurityFirm, firm_name)
+        trd_env = getattr(TrdEnv, env_name)
+        currency = getattr(Currency, currency_name)
+    except AttributeError as error:
+        raise RuntimeError(f"Invalid Futu setting: {error}") from error
+
+    context = OpenSecTradeContext(
+        filter_trdmarket=market,
+        host=host,
+        port=port,
+        security_firm=security_firm,
+    )
+    try:
+        ret, accounts = context.get_acc_list()
+        if ret != RET_OK:
+            raise RuntimeError(f"Futu account query failed: {accounts}")
+
+        accounts = accounts[accounts["trd_env"] == trd_env]
+        if configured_acc_id:
+            accounts = accounts[accounts["acc_id"] == int(configured_acc_id)]
+        if accounts.empty:
+            raise RuntimeError("No matching Futu securities account was found")
+
+        merged = {}
+        cash_usd = Decimal("0")
+        account_ids = []
+        for _, account in accounts.iterrows():
+            acc_id = int(account["acc_id"])
+            account_ids.append(acc_id)
+
+            ret, positions = context.position_list_query(
+                trd_env=trd_env,
+                acc_id=acc_id,
+                refresh_cache=True,
+                position_market=market,
+                currency=currency,
+            )
+            if ret != RET_OK:
+                raise RuntimeError(f"Futu position query failed: {positions}")
+
+            for _, row in positions.iterrows():
+                quantity = number(row.get("qty"))
+                if quantity <= 0:
+                    continue
+                symbol = normalize_futu_symbol(row.get("code"))
+                cost_price = number(row.get("cost_price"))
+                last_price = number(row.get("nominal_price"))
+                market_value = number(row.get("market_val"))
+                item = merged.setdefault(symbol, {
+                    "symbol": symbol,
+                    "quantity": Decimal("0"),
+                    "cost_value": Decimal("0"),
+                    "market_value": Decimal("0"),
+                    "unrealized_profit_loss": Decimal("0"),
+                    "currency": str(row.get("currency") or currency_name),
+                })
+                item["quantity"] += quantity
+                item["cost_value"] += quantity * cost_price
+                item["market_value"] += market_value if market_value else quantity * last_price
+                item["unrealized_profit_loss"] += number(row.get("pl_val"))
+
+            ret, account_info = context.accinfo_query(
+                trd_env=trd_env,
+                acc_id=acc_id,
+                refresh_cache=True,
+                currency=currency,
+            )
+            if ret != RET_OK:
+                raise RuntimeError(f"Futu asset query failed: {account_info}")
+            if not account_info.empty:
+                cash_usd += number(account_info.iloc[0].get("cash"))
+
+        normalized = []
+        for item in merged.values():
+            quantity = item["quantity"]
+            market_value = item["market_value"]
+            normalized.append({
+                "symbol": item["symbol"],
+                "quantity": str(quantity),
+                "cost_price": str(item["cost_value"] / quantity if quantity else Decimal("0")),
+                "last_price": str(market_value / quantity if quantity else Decimal("0")),
+                "market_value": str(market_value),
+                "currency": item["currency"],
+                "unrealized_profit_loss": str(item["unrealized_profit_loss"]),
+            })
+        normalized.sort(key=lambda item: item["symbol"])
+        return normalized, str(cash_usd), account_ids
+    finally:
+        context.close()
+
+
+def get_futu_portfolio():
+    try:
+        positions, cash_usd, account_ids = get_futu_portfolio_live()
+        FUTU_CACHE.write_text(json.dumps({
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "positions": positions,
+            "cash_usd": cash_usd,
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        return positions, cash_usd, {
+            "futu_source": "live",
+            "futu_account_ids": account_ids,
+        }
+    except Exception as error:
+        positions, cash_usd = get_futu_cached_portfolio()
+        return positions, cash_usd, {
+            "futu_source": "snapshot",
+            "futu_warning": str(error),
+        }
 
 
 def cash_balance_usd(balance):
@@ -137,7 +295,8 @@ def cash_balance_usd(balance):
 
 def number(value):
     try:
-        return Decimal(str(value or "0"))
+        result = Decimal(str(value or "0"))
+        return result if result.is_finite() else Decimal("0")
     except Exception:
         return Decimal("0")
 
@@ -357,7 +516,7 @@ def get_positions():
     cache_path = POSITIONS_CACHE
     if cache_path.exists():
         ensure_cost_baseline()
-    futu_positions, futu_cash = get_futu_portfolio()
+    futu_positions, futu_cash, futu_status = get_futu_portfolio()
     try:
         trade = get_trade_client()
         accounts_response = trade.account_v2.get_account_list()
@@ -397,6 +556,7 @@ def get_positions():
             )),
             "futu_positions": futu_positions,
             "futu_cash_usd": futu_cash,
+            **futu_status,
         }
         cache_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         return data
@@ -406,6 +566,7 @@ def get_positions():
         data = json.loads(cache_path.read_text(encoding="utf-8"))
         data["futu_positions"] = futu_positions
         data["futu_cash_usd"] = futu_cash
+        data.update(futu_status)
         data["warning"] = f"实时同步失败，显示上次成功数据：{error}"
         return data
 
@@ -473,6 +634,7 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path in {"/index.html", "/index_orange_brand.html", "/portfolio-sync.js"}:
             return super().do_GET()
         routes = {
+            "/api/portfolio/positions": get_positions,
             "/api/webull/positions": get_positions,
             "/api/webull/analytics": get_portfolio_analytics,
         }

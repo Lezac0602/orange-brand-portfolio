@@ -297,7 +297,7 @@ function refreshPortfolioViews() {
 }
 
 function syncWebullPortfolio() {
-  webullSyncPromise ||= fetch('/api/webull/positions', { cache: 'no-store' })
+  webullSyncPromise ||= fetch('/api/portfolio/positions', { cache: 'no-store' })
     .then(async (response) => {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
@@ -400,6 +400,11 @@ async function runPortfolioSync(button, status) {
   try {
     const data = await syncWebullPortfolio();
     if (status) status.textContent = data.warning ? '已使用上次成功数据' : '持仓地图已实时更新';
+    if (status && !data.warning) {
+      status.textContent = data.futu_source === 'live'
+        ? 'Webull + Futu 持仓已实时更新'
+        : `Webull 已实时更新；Futu 使用缓存：${data.futu_warning || 'FutuOpenD 未连接'}`;
+    }
   } catch (error) {
     if (status) status.textContent = `同步失败：${error.message}`;
   } finally {
@@ -444,5 +449,5 @@ if (calculateButton) {
 }
 
 if (location.hostname === '127.0.0.1' || location.hostname === 'localhost') {
-  syncWebullPortfolio().catch((error) => console.error('Webull sync failed:', error));
+  syncWebullPortfolio().catch((error) => console.error('Portfolio sync failed:', error));
 }

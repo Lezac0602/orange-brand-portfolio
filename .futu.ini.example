@@ -1,0 +1,12 @@
+[futu]
+# Default FutuOpenD connection. Copy to .futu.ini only when you need overrides.
+host = 127.0.0.1
+port = 11111
+market = US
+security_firm = FUTUSECURITIES
+trd_env = REAL
+currency = USD
+
+# Optional: if OpenD exposes multiple real securities accounts and only one
+# should be included, set its account id here.
+# acc_id = 123456789
