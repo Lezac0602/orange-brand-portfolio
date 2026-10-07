@@ -27,6 +27,9 @@ const mocks = `
   const stockValueLookup = new Map();
   const sectorCards = { innerHTML: '' };
   const tacticalTable = { innerHTML: '' };
+  const detailCards = null;
+  const holdingsTable = null;
+  const cashGrid = null;
   let openedUrl = '';
   const location = { hostname: 'lezac0602.github.io' };
   const window = { open: (url) => { openedUrl = url; } };
@@ -53,6 +56,12 @@ const checks = `
   const categoryTotal = stockCategories.reduce((sum, item) => sum + Number(item.share.replace('%', '')), 0);
   if (Math.abs(categoryTotal - 100) > 0.2) throw Error('Category shares do not total 100: ' + categoryTotal);
   if (mapHoldings.length !== ${expectedMapCount}) throw Error('Expected ${expectedMapCount} map tiles, got ' + mapHoldings.length);
+  if (holdings.find((item) => item.symbol === 'SPCX').category !== 'AI基建') throw Error('SPCX category failed');
+  if (holdings.find((item) => item.symbol === 'RKLB').category !== '太空主题') throw Error('RKLB category failed');
+  if (holdings.find((item) => item.symbol === 'RKLX').category !== '杠杆战术') throw Error('RKLX category failed');
+  if (categories.some((item) => item.name.includes('太空杠杆'))) throw Error('Legacy space leverage category remains');
+  if (tacticalHoldings.some((item) => item.type !== '杠杆战术')) throw Error('Tactical categories were not merged');
+  if (toCurrencyNumber(categories.find((item) => item.name === '现金').total) <= 0) throw Error('Cash category was reset');
   const staticStatus = { textContent: '' };
   if (!openLocalPortfolio(staticStatus)) throw Error('GitHub Pages guard failed');
   if (openedUrl !== 'http://127.0.0.1:8000/index.html?webull=1') throw Error('Local sync URL failed');

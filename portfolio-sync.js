@@ -2,13 +2,25 @@ const stockMetadata = {
   ASML: { name: 'ASML', category: 'AI基建', note: '半导体设备' },
   NVDA: { name: '英伟达', category: 'AI基建', note: 'AI算力核心' },
   LITE: { name: 'Lumentum', category: '光通讯', note: '光通讯组件' },
-  UFO: { name: 'Procure Space ETF', category: '太空主题', note: 'Webull 自动新增' }
+  UFO: { name: 'Procure Space ETF', category: '太空主题', note: 'Webull 自动新增' },
+  SPCX: { name: 'Space ETF', category: 'AI基建', note: 'AI基建主题 ETF' },
+  RKLB: { name: 'Rocket Lab', category: '太空主题', note: '太空个股主仓' },
+  RKLX: { name: '2倍做多RKLB', category: '杠杆战术', note: 'RKLB 杠杆仓' },
+  TQQQ: { name: '3倍做多纳指100', category: '杠杆战术', note: '纳指杠杆仓' },
+  NVDX: { name: '2倍做多NVDA', category: '杠杆战术', note: 'NVDA 杠杆仓' },
+  LITX: { name: '2倍做多光通讯相关', category: '杠杆战术', note: '光通讯杠杆仓' }
 };
 
 const categoryMetadata = {
   'AI基建': { icon: '⚙', color: 'linear-gradient(135deg, #7a73ff, #46c8ff)' },
-  '光通讯': { icon: '◈', color: 'linear-gradient(135deg, #2dd4bf, #60a5fa)' }
+  '光通讯': { icon: '◈', color: 'linear-gradient(135deg, #2dd4bf, #60a5fa)' },
+  '太空主题': { icon: '🛰', color: 'linear-gradient(135deg, #4bd4ff, #38e4ff)' },
+  '杠杆战术': { icon: '📈', color: 'linear-gradient(135deg, #ff8d6c, #ffcd66)' }
 };
+
+const legacyCategories = new Set([
+  '太空主题正股/ETF', '太空杠杆战术', '其他杠杆/短线战术', '杠杆/短线战术'
+]);
 
 let webullSyncPromise;
 const isGitHubPages = location.hostname.endsWith('.github.io');
@@ -37,12 +49,26 @@ function money(value, approximate = false) {
   })}`;
 }
 
+function normalizePortfolioClassification() {
+  holdings.forEach((item) => {
+    const metadata = stockMetadata[item.symbol];
+    if (metadata?.category) item.category = metadata.category;
+    if (metadata?.name) item.name = metadata.name;
+    if (metadata?.note) item.note = metadata.note;
+  });
+  tacticalHoldings.forEach((item) => { item.type = '杠杆战术'; });
+  for (let index = categories.length - 1; index >= 0; index -= 1) {
+    if (legacyCategories.has(categories[index].name)) categories.splice(index, 1);
+  }
+}
+
 function rebuildPortfolioIndexes() {
+  normalizePortfolioClassification();
   for (const [name, metadata] of Object.entries(categoryMetadata)) {
-    if (!categories.some((item) => item.name === name)) {
+    if (holdings.some((item) => item.category === name) && !categories.some((item) => item.name === name)) {
       categories.push({ name, ...metadata, share: '0.0%', total: '$0.00', holdings: [] });
       categoryColorMap.set(name, metadata.color);
-      categoryFillMap.set(name, name === 'AI基建' ? '#659cff' : '#35c9c0');
+      categoryFillMap.set(name, name === '杠杆战术' ? '#ff9f5a' : name === '太空主题' ? '#58d9ff' : '#659cff');
     }
   }
 
@@ -63,6 +89,7 @@ function rebuildPortfolioIndexes() {
 
   const investedTotal = mapHoldings.reduce((sum, item) => sum + item.value, 0);
   categories.forEach((category) => {
+    if (category.name === '现金') return;
     const items = holdings.filter((item) => item.category === category.name && toCurrencyNumber(item.marketValue) > 0);
     const total = items.reduce((sum, item) => sum + toCurrencyNumber(item.marketValue), 0);
     category.total = money(total);
@@ -331,6 +358,10 @@ function ensurePortfolioAnalyticsSection() {
     .analytics-positive { color:#63e6a5; }
     .analytics-negative { color:#ff7b8b; }
     .analytics-warning { color:#ffd166; }
+    .analytics-return-summary { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; margin:14px 0; }
+    .analytics-return-card { padding:14px; border:1px solid var(--line); border-radius:12px; background:rgba(255,255,255,.03); }
+    .analytics-return-card strong { display:block; font-size:1.2rem; margin-top:5px; }
+    .analytics-return-card small { color:var(--muted); }
     .analytics-table tfoot { font-weight:700; }
     .analytics-table small { display:block; color:var(--muted); margin-top:3px; }
   `;
@@ -343,7 +374,7 @@ function ensurePortfolioAnalyticsSection() {
     <div class="section-head">
       <div>
         <h2 class="section-title">Webull 盈亏统计</h2>
-        <p class="section-note">持仓成本为当前每股均价，历史成本为期初仓位加后续买入的加权均价；手续费暂未计入。</p>
+        <p class="section-note">持仓成本为当前每股均价，历史成本为期初仓位加后续买入的加权均价；总资金占比按 Webull 股票市值加现金计算，手续费暂未计入。</p>
       </div>
       <div class="section-badge">实时 API</div>
     </div>
@@ -352,10 +383,11 @@ function ensurePortfolioAnalyticsSection() {
       <button class="btn btn-primary" type="button" id="calculatePortfolioButton">计算盈亏统计</button>
       <span class="analytics-status" id="portfolioAnalyticsStatus" role="status"></span>
     </div>
+    <div class="analytics-return-summary" id="portfolioReturnSummary" hidden></div>
     <div class="table-wrap" id="portfolioAnalyticsTable" hidden>
       <table class="analytics-table">
         <thead><tr>
-          <th>股票</th><th>仓位</th><th>股数</th><th>持仓成本</th><th>历史成本</th>
+          <th>股票</th><th>总资金占比</th><th>股数</th><th>持仓成本</th><th>历史成本</th>
           <th>最新股价</th><th>持仓盈亏</th><th>已实现盈亏</th><th>总盈亏</th>
         </tr></thead>
         <tbody></tbody><tfoot></tfoot>
@@ -377,25 +409,39 @@ function pnlText(value) {
   return `<span class="${className}">${amount > 0 ? '+' : ''}${money(amount)}</span>`;
 }
 
+function pnlWithPercent(value, percent) {
+  return `${pnlText(value)}<small>${percent == null ? '—' : `${Number(percent).toFixed(2)}%`}</small>`;
+}
+
 function renderPortfolioAnalytics(data) {
   const wrapper = document.getElementById('portfolioAnalyticsTable');
   if (!wrapper) return;
   const body = wrapper.querySelector('tbody');
   const foot = wrapper.querySelector('tfoot');
+  const summary = document.getElementById('portfolioReturnSummary');
+  const methods = data.return_methods || {};
+  if (summary) {
+    summary.innerHTML = [
+      ['简单收益率', methods.simple?.rate_pct == null ? '—' : `${Number(methods.simple.rate_pct).toFixed(2)}%`, '总盈亏 ÷ 累计投入成本'],
+      ['资金加权收益率', '—', methods.money_weighted?.reason || '缺少入金/出金流水'],
+      ['时间加权收益率', '—', methods.time_weighted?.reason || '缺少历史账户净值']
+    ].map(([label, value, note]) => `<div class="analytics-return-card"><small>${label}</small><strong>${value}</strong><small>${note}</small></div>`).join('');
+    summary.hidden = false;
+  }
   body.innerHTML = data.rows.map((row) => `
     <tr>
       <td>${escapeHtml(row.symbol)}${row.reconciled ? '' : ' <span class="analytics-warning" title="股数或成本未完全对账">*</span>'}</td>
-      <td>${Number(row.weight_pct).toFixed(2)}%<small>${money(row.market_value)}</small></td>
+      <td>${Number(row.fund_weight_pct).toFixed(2)}%<small>${money(row.market_value)}</small></td>
       <td>${shareText(row.quantity)}</td>
       <td>${row.position_cost == null ? '—' : money(row.position_cost)}</td>
       <td>${row.historical_cost == null ? '—' : money(row.historical_cost)}</td>
       <td>${row.last_price == null ? '—' : money(row.last_price)}</td>
-      <td>${pnlText(row.unrealized_pnl)}</td>
+      <td>${pnlWithPercent(row.unrealized_pnl, row.unrealized_pnl_pct)}</td>
       <td>${pnlText(row.realized_pnl)}</td>
-      <td>${pnlText(row.total_pnl)}</td>
+      <td>${pnlWithPercent(row.total_pnl, row.total_pnl_pct)}</td>
     </tr>`).join('');
   foot.innerHTML = `<tr>
-    <td>合计</td><td>100.00%<small>${money(data.total_market_value)}</small></td><td colspan="4">—</td>
+    <td>合计</td><td>${Number(data.invested_fund_weight_pct).toFixed(2)}%<small>${money(data.total_market_value)}</small></td><td colspan="4">—</td>
     <td>${pnlText(data.total_unrealized_pnl)}</td>
     <td>${pnlText(data.total_realized_pnl)}</td>
     <td>${pnlText(data.total_pnl)}</td>
@@ -463,6 +509,9 @@ if (calculateButton) {
     }
   });
 }
+
+rebuildPortfolioIndexes();
+refreshPortfolioViews();
 
 if (location.hostname === '127.0.0.1' || location.hostname === 'localhost') {
   syncWebullPortfolio().catch((error) => console.error('Portfolio sync failed:', error));

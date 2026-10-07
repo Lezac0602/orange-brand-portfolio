@@ -365,7 +365,7 @@ def get_order_groups(trade, account_id, start_date, end_date):
     return fetch_range(start_date, end_date)
 
 
-def calculate_portfolio_analytics(opening_positions, current_positions, fills):
+def calculate_portfolio_analytics(opening_positions, current_positions, fills, total_cash=Decimal("0")):
     opening = {
         item["symbol"].upper(): {
             "quantity": number(item.get("quantity")),
@@ -423,6 +423,7 @@ def calculate_portfolio_analytics(opening_positions, current_positions, fills):
         (number(item.get("quantity")) * number(item.get("last_price")) for item in current.values()),
         Decimal("0"),
     )
+    total_funds = total_market_value + number(total_cash)
     rows = []
     for symbol in set(opening) | set(stats) | set(current):
         live = current.get(symbol, {})
@@ -436,6 +437,8 @@ def calculate_portfolio_analytics(opening_positions, current_positions, fills):
         historical_value = initial["quantity"] * initial["average"] + item["buy_cost"]
         historical_cost = historical_value / historical_quantity if historical_quantity else Decimal("0")
         market_value = quantity * last_price
+        position_value = quantity * position_cost
+        total_pnl = unrealized + item["realized"]
         calculated = book.get(symbol, {"quantity": Decimal("0"), "cost": Decimal("0")})
         calculated_cost = (
             calculated["cost"] / calculated["quantity"] if calculated["quantity"] else Decimal("0")
@@ -448,23 +451,47 @@ def calculate_portfolio_analytics(opening_positions, current_positions, fills):
         rows.append({
             "symbol": symbol,
             "weight_pct": str(market_value / total_market_value * 100 if total_market_value else 0),
+            "fund_weight_pct": str(market_value / total_funds * 100 if total_funds else 0),
             "market_value": str(market_value),
             "quantity": str(quantity),
             "position_cost": str(position_cost) if quantity else None,
             "historical_cost": str(historical_cost) if historical_quantity else None,
             "last_price": str(last_price) if quantity else None,
             "unrealized_pnl": str(unrealized),
+            "unrealized_pnl_pct": str(unrealized / position_value * 100) if position_value else None,
             "realized_pnl": str(item["realized"]),
-            "total_pnl": str(unrealized + item["realized"]),
+            "total_pnl": str(total_pnl),
+            "total_pnl_pct": str(total_pnl / historical_value * 100) if historical_value else None,
+            "invested_value": str(historical_value),
             "reconciled": reconciled,
         })
 
     rows.sort(key=lambda item: (-number(item["weight_pct"]), item["symbol"]))
+    total_unrealized = sum((number(item["unrealized_pnl"]) for item in rows), Decimal("0"))
+    total_realized = sum((number(item["realized_pnl"]) for item in rows), Decimal("0"))
+    total_pnl = total_unrealized + total_realized
+    total_invested = sum((number(item["invested_value"]) for item in rows), Decimal("0"))
     return {
         "total_market_value": str(total_market_value),
-        "total_unrealized_pnl": str(sum((number(item["unrealized_pnl"]) for item in rows), Decimal("0"))),
-        "total_realized_pnl": str(sum((number(item["realized_pnl"]) for item in rows), Decimal("0"))),
-        "total_pnl": str(sum((number(item["total_pnl"]) for item in rows), Decimal("0"))),
+        "total_funds": str(total_funds),
+        "invested_fund_weight_pct": str(total_market_value / total_funds * 100 if total_funds else 0),
+        "total_unrealized_pnl": str(total_unrealized),
+        "total_realized_pnl": str(total_realized),
+        "total_pnl": str(total_pnl),
+        "return_methods": {
+            "simple": {
+                "rate_pct": str(total_pnl / total_invested * 100) if total_invested else None,
+                "pnl": str(total_pnl),
+            },
+            "money_weighted": {
+                "rate_pct": None,
+                "reason": "Webull API 未提供入金/出金时间序列",
+            },
+            "time_weighted": {
+                "rate_pct": None,
+                "reason": "Webull API 未提供现金流节点的历史账户净值",
+            },
+        },
         "rows": rows,
     }
 
@@ -501,7 +528,8 @@ def get_portfolio_analytics():
                 fills.append(order)
 
     result = calculate_portfolio_analytics(
-        baseline.get("positions", []), live.get("positions", []), fills
+        baseline.get("positions", []), live.get("positions", []), fills,
+        live.get("webull_cash_usd", "0"),
     )
     result.update({
         "as_of": datetime.now(timezone.utc).isoformat(),
