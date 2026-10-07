@@ -11,6 +11,15 @@ const categoryMetadata = {
 };
 
 let webullSyncPromise;
+const isGitHubPages = location.hostname.endsWith('.github.io');
+const localPortfolioUrl = 'http://127.0.0.1:8000/index.html?webull=1';
+
+function openLocalPortfolio(status) {
+  if (!isGitHubPages) return false;
+  if (status) status.textContent = 'GitHub Pages 仅展示静态快照；请先运行 python server.py，再使用本地实时同步页。';
+  window.open(localPortfolioUrl, '_blank', 'noopener');
+  return true;
+}
 
 function brokerParts(text) {
   const [shares = '0', cost = '0'] = String(text || '0').split('/');
@@ -416,20 +425,27 @@ ensurePortfolioAnalyticsSection();
 
 const syncButton = document.getElementById('syncWebullButton');
 if (syncButton) {
-  syncButton.addEventListener('click', () =>
-    runPortfolioSync(syncButton, document.getElementById('webullStatus')));
+  if (isGitHubPages) syncButton.textContent = '打开本地实时同步';
+  syncButton.addEventListener('click', () => {
+    const status = document.getElementById('webullStatus');
+    if (!openLocalPortfolio(status)) runPortfolioSync(syncButton, status);
+  });
 }
 
 const refreshButton = document.getElementById('refreshPortfolioButton');
 if (refreshButton) {
-  refreshButton.addEventListener('click', () =>
-    runPortfolioSync(refreshButton, document.getElementById('portfolioAnalyticsStatus')));
+  if (isGitHubPages) refreshButton.textContent = '打开本地实时同步';
+  refreshButton.addEventListener('click', () => {
+    const status = document.getElementById('portfolioAnalyticsStatus');
+    if (!openLocalPortfolio(status)) runPortfolioSync(refreshButton, status);
+  });
 }
 
 const calculateButton = document.getElementById('calculatePortfolioButton');
 if (calculateButton) {
   calculateButton.addEventListener('click', async () => {
     const status = document.getElementById('portfolioAnalyticsStatus');
+    if (openLocalPortfolio(status)) return;
     calculateButton.disabled = true;
     if (status) status.textContent = '读取实时持仓和历史成交中…';
     try {

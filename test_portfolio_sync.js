@@ -27,7 +27,9 @@ const mocks = `
   const stockValueLookup = new Map();
   const sectorCards = { innerHTML: '' };
   const tacticalTable = { innerHTML: '' };
-  const location = { hostname: '' };
+  let openedUrl = '';
+  const location = { hostname: 'lezac0602.github.io' };
+  const window = { open: (url) => { openedUrl = url; } };
   function toNumber(value) { return Number(String(value).replace(/[^0-9.]/g, '')) || 0; }
   function toCurrencyNumber(value) { return Number(String(value).replace(/[$,~]/g, '').replace(/[^0-9.]/g, '')) || 0; }
   function toPercentText(value) { return value.toFixed(1) + '%'; }
@@ -51,6 +53,10 @@ const checks = `
   const categoryTotal = stockCategories.reduce((sum, item) => sum + Number(item.share.replace('%', '')), 0);
   if (Math.abs(categoryTotal - 100) > 0.2) throw Error('Category shares do not total 100: ' + categoryTotal);
   if (mapHoldings.length !== ${expectedMapCount}) throw Error('Expected ${expectedMapCount} map tiles, got ' + mapHoldings.length);
+  const staticStatus = { textContent: '' };
+  if (!openLocalPortfolio(staticStatus)) throw Error('GitHub Pages guard failed');
+  if (openedUrl !== 'http://127.0.0.1:8000/index.html?webull=1') throw Error('Local sync URL failed');
+  if (!staticStatus.textContent.includes('GitHub Pages')) throw Error('Static sync guidance failed');
 `;
 
 vm.runInNewContext([
