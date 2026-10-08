@@ -1786,7 +1786,7 @@
     }
 
     function renderSectorCards() {
-      categories.forEach((item) => {
+      categories.filter((item) => item.name !== '现金' && toCurrencyNumber(item.total) > 0).forEach((item) => {
         const card = document.createElement('article');
         card.className = 'card';
         const sectorTotal = toCurrencyNumber(item.total);
@@ -2011,6 +2011,6 @@
       observer.observe(stackMain);
     }
   </script>
-  <script src="portfolio-sync.js?v=20261008"></script>
+  <script src="portfolio-sync.js?v=20261008-2"></script>
 </body>
 </html>

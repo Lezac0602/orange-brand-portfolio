@@ -2,6 +2,9 @@ const fs = require('fs');
 const vm = require('vm');
 
 const html = fs.readFileSync('index_orange_brand.html', 'utf8');
+if (!html.includes("categories.filter((item) => item.name !== '现金' && toCurrencyNumber(item.total) > 0)")) {
+  throw Error('Sector cards do not exclude cash');
+}
 const data = JSON.parse(fs.readFileSync('.webull-positions.json', 'utf8'));
 const futuLines = fs.readFileSync('futu.md', 'utf8').split(/\r?\n/);
 data.futu_positions = futuLines.slice(1)
@@ -27,7 +30,8 @@ const mocks = `
   const stockValueLookup = new Map();
   const sectorCards = { innerHTML: '' };
   const tacticalTable = { innerHTML: '' };
-  const detailCards = null;
+  let detailRemoved = false;
+  const detailCards = { isConnected: false, closest: () => ({ remove: () => { detailRemoved = true; } }) };
   const holdingsTable = null;
   const cashGrid = null;
   let openedUrl = '';
@@ -62,6 +66,10 @@ const checks = `
   if (categories.some((item) => item.name.includes('太空杠杆'))) throw Error('Legacy space leverage category remains');
   if (tacticalHoldings.some((item) => item.type !== '杠杆战术')) throw Error('Tactical categories were not merged');
   if (toCurrencyNumber(categories.find((item) => item.name === '现金').total) <= 0) throw Error('Cash category was reset');
+  const visibleShare = categories.filter((item) => item.name !== '现金' && toCurrencyNumber(item.total) > 0)
+    .reduce((sum, item) => sum + Number(item.share.replace('%', '')), 0);
+  if (Math.abs(visibleShare - 100) > 0.001) throw Error('Visible sector shares do not total 100: ' + visibleShare);
+  if (!detailRemoved) throw Error('Duplicate detail section was not removed');
   const staticStatus = { textContent: '' };
   if (!openLocalPortfolio(staticStatus)) throw Error('GitHub Pages guard failed');
   if (openedUrl !== 'http://127.0.0.1:8000/index.html?webull=1') throw Error('Local sync URL failed');

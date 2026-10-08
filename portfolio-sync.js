@@ -172,7 +172,7 @@ function updateAccountSummary(data) {
 }
 
 function renderLiveDetailCards() {
-  if (!detailCards) return;
+  if (!detailCards?.isConnected) return;
   detailCards.innerHTML = '';
   categories
     .filter((group) => group.name !== '现金' && group.holdings.length)
@@ -510,6 +510,7 @@ if (calculateButton) {
   });
 }
 
+detailCards?.closest('section')?.remove();
 rebuildPortfolioIndexes();
 refreshPortfolioViews();
 
