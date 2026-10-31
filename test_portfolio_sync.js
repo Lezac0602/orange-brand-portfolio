@@ -6,6 +6,7 @@ if (!html.includes("categories.filter((item) => item.name !== '现金' && toCurr
   throw Error('Sector cards do not exclude cash');
 }
 const data = JSON.parse(fs.readFileSync('.webull-positions.json', 'utf8'));
+data.positions = data.positions.filter((item) => !item.instrument_type || item.instrument_type === 'EQUITY');
 const futuLines = fs.readFileSync('futu.md', 'utf8').split(/\r?\n/);
 data.futu_positions = futuLines.slice(1)
   .map((line) => line.trim().split(/\s+/))
@@ -37,14 +38,14 @@ const mocks = `
   let openedUrl = '';
   const location = { hostname: 'lezac0602.github.io' };
   const window = { open: (url) => { openedUrl = url; } };
-  function toNumber(value) { return Number(String(value).replace(/[^0-9.]/g, '')) || 0; }
-  function toCurrencyNumber(value) { return Number(String(value).replace(/[$,~]/g, '').replace(/[^0-9.]/g, '')) || 0; }
   function toPercentText(value) { return value.toFixed(1) + '%'; }
   function renderStack() {}
   function renderSectorCards() {}
   function renderTacticalTable() {}
 `;
 const checks = `
+  if (brokerParts('-1 / $10.00').shares !== -1) throw Error('Short position sign was lost');
+  if (toCurrencyNumber('-$100.00') !== -100) throw Error('Negative market value sign was lost');
   applyWebullPortfolio(${JSON.stringify(data)});
   if (holdings.find((item) => item.symbol === 'ENPH').totalShares !== '${expectedShares('ENPH')}') throw Error('ENPH update failed');
   if (holdings.find((item) => item.symbol === 'MSFT').totalShares !== '${expectedShares('MSFT')}') throw Error('MSFT merge failed');
@@ -72,8 +73,12 @@ const checks = `
   if (!detailRemoved) throw Error('Duplicate detail section was not removed');
   const staticStatus = { textContent: '' };
   if (!openLocalPortfolio(staticStatus)) throw Error('GitHub Pages guard failed');
-  if (openedUrl !== 'http://127.0.0.1:8000/index.html?webull=1') throw Error('Local sync URL failed');
+  if (openedUrl !== 'invest-portfolio://sync') throw Error('Local sync launch protocol failed');
   if (!staticStatus.textContent.includes('GitHub Pages')) throw Error('Static sync guidance failed');
+  const beforeClose = ${JSON.stringify(data)};
+  const shortSymbols = beforeClose.positions.filter((item) => Number(item.quantity) < 0).map((item) => item.symbol);
+  applyWebullPortfolio({ ...beforeClose, positions: beforeClose.positions.filter((item) => Number(item.quantity) >= 0) });
+  if (shortSymbols.some((symbol) => holdings.find((item) => item.symbol === symbol).webull !== '0')) throw Error('Closed short position was not cleared');
 `;
 
 vm.runInNewContext([
@@ -81,6 +86,7 @@ vm.runInNewContext([
   grab('const tacticalHoldings =', 'const holdings ='),
   grab('const holdings =', 'const cashCards ='),
   mocks,
+  grab('function toNumber(', 'function toPercentText('),
   fs.readFileSync('portfolio-sync.js', 'utf8'),
   checks
 ].join('\n'), {

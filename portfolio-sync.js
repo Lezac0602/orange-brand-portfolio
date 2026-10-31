@@ -24,12 +24,12 @@ const legacyCategories = new Set([
 
 let webullSyncPromise;
 const isGitHubPages = location.hostname.endsWith('.github.io');
-const localPortfolioUrl = 'http://127.0.0.1:8000/index.html?webull=1';
+const localPortfolioProtocol = 'invest-portfolio://sync';
 
 function openLocalPortfolio(status) {
   if (!isGitHubPages) return false;
-  if (status) status.textContent = 'GitHub Pages 仅展示静态快照；请先运行 python server.py，再使用本地实时同步页。';
-  window.open(localPortfolioUrl, '_blank', 'noopener');
+  if (status) status.textContent = '正在从 GitHub Pages 启动本机同步；浏览器若询问是否打开外部程序，请选择允许。首次使用请在 Invest 文件夹双击“设置一键同步.cmd”。';
+  window.open(localPortfolioProtocol, '_self');
   return true;
 }
 
@@ -115,7 +115,7 @@ function rebuildPortfolioIndexes() {
 }
 
 function updateAccountSummary(data) {
-  const stockValue = mapHoldings.reduce((sum, item) => sum + item.value, 0);
+  const stockValue = holdings.reduce((sum, item) => sum + toCurrencyNumber(item.marketValue), 0);
   const webullCash = data.webull_cash_usd == null
     ? stockValueLookup.get('Webull') || 0
     : Number(data.webull_cash_usd) || 0;
@@ -244,6 +244,7 @@ function applyWebullPortfolio(data) {
   const liveSymbols = new Set();
 
   for (const position of data.positions || []) {
+    if (position.instrument_type && position.instrument_type !== 'EQUITY') continue;
     const symbol = position.symbol;
     if (!symbol) continue;
     liveSymbols.add(symbol);
@@ -284,16 +285,7 @@ function applyWebullPortfolio(data) {
   holdings.forEach((item) => {
     if (liveSymbols.has(item.symbol)) return;
     const futu = brokerParts(item.futu);
-    if (brokerParts(item.webull).shares <= 0) return;
     item.webull = '0';
-    item.totalShares = shareText(futu.shares);
-    item.mergedCost = futu.shares ? money(futu.cost, true) : '$0.00';
-    item.marketValue = money(futu.shares * (item.futuLastPrice || 0));
-  });
-
-  holdings.forEach((item) => {
-    if (liveSymbols.has(item.symbol) || brokerParts(item.webull).shares > 0) return;
-    const futu = brokerParts(item.futu);
     item.totalShares = shareText(futu.shares);
     item.mergedCost = futu.shares ? money(futu.cost, true) : '$0.00';
     item.marketValue = money(futu.shares * (item.futuLastPrice || 0));
@@ -332,11 +324,44 @@ function refreshPortfolioViews() {
   }
 }
 
-function syncWebullPortfolio() {
-  webullSyncPromise ||= fetch('/api/portfolio/positions', { cache: 'no-store' })
-    .then(async (response) => {
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+async function fetchPortfolioJson(path, timeoutMs = 60000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(path, { cache: 'no-store', signal: controller.signal });
+    if (response.status === 401) {
+      window.location.assign('/login');
+      throw new Error('网页登录已失效，正在打开登录页；登录后会自动继续同步。');
+    }
+    if (!response.headers.get('content-type')?.includes('application/json')) {
+      throw new Error('服务未返回同步数据，请刷新并确认已登录；如使用云端页面，请先启动 Codespaces。');
+    }
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    return data;
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error('请求超时，请检查连接后重新同步；如 Webull 要求验证，请先在 App 完成。');
+    if (error.name === 'TypeError') throw new Error('无法连接同步服务，请启动“启动持仓地图.cmd”后重试。');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchSynchronizedPortfolio(path, onProgress, timeoutMs = 60000) {
+  const deadline = Date.now() + 300000;
+  while (Date.now() < deadline) {
+    const data = await fetchPortfolioJson(path, timeoutMs);
+    if (data.sync_state !== 'awaiting_webull') return data;
+    if (onProgress) onProgress(data.message || '请在 Webull App 完成验证，验证后自动继续同步。');
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+  }
+  throw new Error('等待 Webull 验证已超时。请确认手机 App 已完成授权，再点击同步重新开始。');
+}
+
+function syncWebullPortfolio(onProgress) {
+  webullSyncPromise ||= fetchSynchronizedPortfolio('/api/portfolio/positions', onProgress)
+    .then((data) => {
       applyWebullPortfolio(data);
       refreshPortfolioViews();
       return data;
@@ -451,10 +476,10 @@ function renderPortfolioAnalytics(data) {
 
 async function runPortfolioSync(button, status) {
   button.disabled = true;
-  if (status) status.textContent = '同步中…';
+  if (status) status.textContent = '正在检查 Webull 授权并同步持仓…';
   try {
-    const data = await syncWebullPortfolio();
-    if (status) status.textContent = data.warning ? '已使用上次成功数据' : '持仓地图已实时更新';
+    const data = await syncWebullPortfolio((message) => { if (status) status.textContent = message; });
+    if (status) status.textContent = data.warning || '持仓地图已实时更新';
     if (status && !data.warning) {
       status.textContent = data.futu_source === 'live'
         ? 'Webull + Futu 持仓已实时更新'
@@ -471,7 +496,6 @@ ensurePortfolioAnalyticsSection();
 
 const syncButton = document.getElementById('syncWebullButton');
 if (syncButton) {
-  if (isGitHubPages) syncButton.textContent = '打开本地实时同步';
   syncButton.addEventListener('click', () => {
     const status = document.getElementById('webullStatus');
     if (!openLocalPortfolio(status)) runPortfolioSync(syncButton, status);
@@ -480,7 +504,6 @@ if (syncButton) {
 
 const refreshButton = document.getElementById('refreshPortfolioButton');
 if (refreshButton) {
-  if (isGitHubPages) refreshButton.textContent = '打开本地实时同步';
   refreshButton.addEventListener('click', () => {
     const status = document.getElementById('portfolioAnalyticsStatus');
     if (!openLocalPortfolio(status)) runPortfolioSync(refreshButton, status);
@@ -495,9 +518,9 @@ if (calculateButton) {
     calculateButton.disabled = true;
     if (status) status.textContent = '读取实时持仓和历史成交中…';
     try {
-      const response = await fetch('/api/webull/analytics', { cache: 'no-store' });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      const data = await fetchSynchronizedPortfolio('/api/webull/analytics', (message) => {
+        if (status) status.textContent = message;
+      }, 120000);
       renderPortfolioAnalytics(data);
       const start = new Date(data.period_start).toLocaleString('zh-CN');
       const warnings = data.rows.filter((row) => !row.reconciled).map((row) => row.symbol);
@@ -514,6 +537,6 @@ detailCards?.closest('section')?.remove();
 rebuildPortfolioIndexes();
 refreshPortfolioViews();
 
-if (location.hostname === '127.0.0.1' || location.hostname === 'localhost') {
-  syncWebullPortfolio().catch((error) => console.error('Portfolio sync failed:', error));
+if (syncButton && (location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
+  runPortfolioSync(syncButton, document.getElementById('webullStatus'));
 }

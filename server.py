@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import socket
+import sys
 import threading
 import time
 import webbrowser
@@ -17,6 +18,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from webull.core.client import ApiClient
+from webull.core.exception.exceptions import ClientException, ServerException
+from webull.core.http.initializer.token.token_manager import TokenManager
+from webull.core.http.initializer.token.token_operation import TokenOperation
 from webull.trade.trade_client import TradeClient
 from webull.trade.request.v2.get_account_balance_request import AccountBalanceRequest
 
@@ -29,6 +33,11 @@ trade_client_lock = threading.Lock()
 POSITIONS_CACHE = ROOT / ".webull-positions.json"
 COST_BASELINE = ROOT / ".webull-cost-basis.json"
 FUTU_CACHE = ROOT / ".futu-positions.json"
+WEBULL_VERIFICATION_MESSAGE = "请打开手机 Webull App 完成 API 授权验证；本页会自动检查，验证通过后继续同步。"
+
+
+class WebullVerificationRequired(RuntimeError):
+    pass
 
 
 LOGIN_PAGE = """<!doctype html>
@@ -51,21 +60,46 @@ def session_token(password):
 
 def get_trade_client():
     global trade_client
-    if trade_client:
-        return trade_client
-
     with trade_client_lock:
         if trade_client:
-            return trade_client
+            active_token = trade_client.account_v2.client.get_token()
+            if not active_token:
+                return trade_client
+            try:
+                saved = (ROOT / ".webull-token" / "token.txt").read_text(encoding="utf-8").splitlines()
+                if (saved[0] == active_token and saved[2] == "NORMAL"
+                        and int(saved[1]) > (time.time() + 60) * 1000):
+                    return trade_client
+            except (OSError, ValueError, IndexError):
+                pass
+            trade_client = None
 
         app_key = os.environ.get("WEBULL_APP_KEY") or config.get("webull", "app_key", fallback="")
         app_secret = os.environ.get("WEBULL_APP_SECRET") or config.get("webull", "app_secret", fallback="")
         if not app_key or not app_secret:
             raise RuntimeError("请在 .webull.ini 中设置 APP Key 和 APP Secret")
 
-        client = ApiClient(app_key, app_secret, "hk")
+        client = ApiClient(
+            app_key, app_secret, "hk", connect_timeout=5, timeout=15,
+            token_check_duration_seconds=1, token_check_interval_seconds=1,
+        )
         client.set_token_dir(str(ROOT / ".webull-token"))
-        trade_client = TradeClient(client)
+        manager = TokenManager(client.get_token_dir())
+        saved_token = manager.load_token_from_local()
+        if saved_token and saved_token.status == "PENDING" and saved_token.expires > time.time() * 1000:
+            response = TokenOperation(client).check_token(saved_token.token)
+            response.raise_for_status()
+            checked = response.json()
+            if checked.get("status") == "PENDING":
+                raise WebullVerificationRequired(WEBULL_VERIFICATION_MESSAGE)
+            if checked.get("status") == "NORMAL":
+                manager.save_token_to_local(checked)
+        try:
+            trade_client = TradeClient(client)
+        except ClientException as error:
+            if error.get_error_code() in {"ERROR_INIT_TOKEN", "ERROR_CHECK_TOKEN"}:
+                raise WebullVerificationRequired(WEBULL_VERIFICATION_MESSAGE) from error
+            raise
         return trade_client
 
 
@@ -73,6 +107,8 @@ def normalize_positions(accounts):
     positions = []
     for item in accounts:
         for position in item["positions"]:
+            if position.get("instrument_type", "EQUITY") != "EQUITY":
+                continue
             quantity = Decimal(position.get("quantity", "0"))
             last_price = Decimal(position.get("last_price", "0"))
             positions.append({
@@ -151,7 +187,7 @@ def get_futu_portfolio_live():
         with socket.create_connection((host, port), timeout=0.5):
             pass
     except OSError as error:
-        raise RuntimeError(f"FutuOpenD is not reachable at {host}:{port}") from error
+        raise RuntimeError("请先启动 FutuOpenD 并登录富途账户，再次同步即可更新富途持仓。") from error
 
     try:
         market = getattr(TrdMarket, market_name)
@@ -499,6 +535,8 @@ def calculate_portfolio_analytics(opening_positions, current_positions, fills, t
 def get_portfolio_analytics():
     baseline = ensure_cost_baseline()
     live = get_positions()
+    if live.get("sync_state") == "awaiting_webull":
+        return live
     if live.get("warning"):
         raise RuntimeError(live["warning"])
     account = next(
@@ -541,10 +579,10 @@ def get_portfolio_analytics():
 
 
 def get_positions():
+    global trade_client
     cache_path = POSITIONS_CACHE
     if cache_path.exists():
         ensure_cost_baseline()
-    futu_positions, futu_cash, futu_status = get_futu_portfolio()
     try:
         trade = get_trade_client()
         accounts_response = trade.account_v2.get_account_list()
@@ -575,6 +613,7 @@ def get_positions():
                 "balance": balance,
             })
 
+        futu_positions, futu_cash, futu_status = get_futu_portfolio()
         data = {
             "accounts": result,
             "positions": normalize_positions(result),
@@ -588,9 +627,16 @@ def get_positions():
         }
         cache_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         return data
+    except WebullVerificationRequired as error:
+        return {"sync_state": "awaiting_webull", "message": str(error)}
     except Exception as error:
+        if isinstance(error, ServerException) and error.get_http_status() == 401:
+            with trade_client_lock:
+                trade_client = None
+            return {"sync_state": "awaiting_webull", "message": "Webull 授权已失效，正在重新发起验证，请留意手机 App。"}
         if not cache_path.exists():
             raise
+        futu_positions, futu_cash, futu_status = get_futu_portfolio()
         data = json.loads(cache_path.read_text(encoding="utf-8"))
         data["futu_positions"] = futu_positions
         data["futu_cash_usd"] = futu_cash
@@ -628,6 +674,15 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
 
+    def _send_json(self, body, status=200):
+        payload = json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
     def do_POST(self):
         if urlsplit(self.path).path != "/login":
             self.send_error(404)
@@ -653,9 +708,13 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         self.path = urlsplit(self.path).path
+        if self.path == "/health":
+            return self._send_json({"service": "invest-portfolio", "version": 2})
         if self.path == "/login":
             return self._show_login("请先设置 PORTFOLIO_VIEW_PASSWORD" if not view_password() else "")
         if not self._is_authenticated():
+            if self.path.startswith("/api/"):
+                return self._send_json({"error": "网页登录已失效，请刷新页面重新登录。"}, 401)
             return self._redirect_to_login()
         if self.path == "/":
             self.path = "/index.html"
@@ -672,18 +731,12 @@ class Handler(SimpleHTTPRequestHandler):
 
         try:
             body = routes[self.path]()
-            status = 200
+            status = 202 if body.get("sync_state") == "awaiting_webull" else 200
         except Exception as error:
             body = {"error": str(error)}
             status = 500
 
-        payload = json.dumps(body, ensure_ascii=False).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+        self._send_json(body, status)
 
 
 class Server(ThreadingHTTPServer):
@@ -694,8 +747,8 @@ if __name__ == "__main__":
     in_codespaces = bool(os.environ.get("CODESPACES"))
     server = Server(("0.0.0.0" if in_codespaces else "127.0.0.1", 8000), Handler)
     local_url = "http://127.0.0.1:8000/index.html?webull=1"
-    launch_url = access_setting("CODESPACES_PORTFOLIO_URL", "codespaces_url") or local_url
+    launch_url = (access_setting("CODESPACES_PORTFOLIO_URL", "codespaces_url") or local_url) if in_codespaces else local_url
     print(f"投资地图已启动：{launch_url}")
-    if not in_codespaces:
+    if not in_codespaces and "--no-browser" not in sys.argv[1:]:
         threading.Timer(0.5, webbrowser.open, args=(launch_url,)).start()
     server.serve_forever()
