@@ -109,15 +109,15 @@ class WebullConnectionTests(unittest.TestCase):
         original = server.POSITIONS_CACHE.read_bytes()
         with patch.object(server, "get_trade_client", side_effect=server.WebullVerificationRequired("Webull App")), \
                 patch.object(server, "get_futu_portfolio") as futu:
-            result = server.get_positions()
+            result = server.get_webull_positions()
         self.assertEqual(result["sync_state"], "awaiting_webull")
-        self.assertNotIn("positions", result)
+        self.assertEqual(result["positions"], [{"symbol": "KEEP"}])
         self.assertEqual(server.POSITIONS_CACHE.read_bytes(), original)
         futu.assert_not_called()
 
     def test_revoked_authorization_discards_old_connection(self):
         with patch.object(server, "get_trade_client", side_effect=ServerException("INVALID_TOKEN", http_status=401)):
-            result = server.get_positions()
+            result = server.get_webull_positions()
         self.assertEqual(result["sync_state"], "awaiting_webull")
         self.assertIsNone(server.trade_client)
 

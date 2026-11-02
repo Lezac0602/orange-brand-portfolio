@@ -115,6 +115,82 @@ async function main() {
     assert.equal(updates(), 0);
   }
   {
+    const calls = [];
+    const futuPositions = [{ symbol: 'FUTU-NEW', quantity: '1' }];
+    const { context, expire, updates } = setup(async (path) => {
+      calls.push(path);
+      return path === '/api/portfolio/positions'
+        ? response({ positions: [{ symbol: 'WEBULL-OLD' }], sync_state: 'awaiting_webull', message: 'Webull App', futu_positions: futuPositions, futu_source: 'live', futu_sync_state: 'ready' }, 202)
+        : response({ positions: [{ symbol: 'WEBULL-NEW' }], sync_state: 'ready', webull_source: 'live' });
+    });
+    const status = { textContent: '' };
+    const pending = context.runPortfolioSync({ disabled: false }, status);
+    await new Promise(setImmediate);
+    assert.match(status.textContent, /Webull App.*Futu 持仓已实时更新/);
+    assert.equal(updates(), 1, 'Futu updates while Webull still awaits approval');
+    expire(5000);
+    await pending;
+    assert.deepEqual(calls, ['/api/portfolio/positions', '/api/webull/positions']);
+    assert.match(status.textContent, /Webull 持仓已实时更新.*Futu 持仓已实时更新/);
+  }
+  {
+    const calls = [];
+    const { context, expire } = setup(async (path) => {
+      calls.push(path);
+      return path === '/api/portfolio/positions'
+        ? response({ positions: [], sync_state: 'ready', futu_source: 'snapshot', futu_sync_state: 'awaiting_futu', futu_warning: '请登录 FutuOpenD' }, 202)
+        : response({ futu_positions: [], futu_source: 'live', futu_sync_state: 'ready' });
+    });
+    const status = { textContent: '' };
+    const pending = context.runPortfolioSync({ disabled: false }, status);
+    await new Promise(setImmediate);
+    assert.match(status.textContent, /Webull 持仓已实时更新.*请登录 FutuOpenD/);
+    expire(5000);
+    await pending;
+    assert.deepEqual(calls, ['/api/portfolio/positions', '/api/futu/positions']);
+    assert.match(status.textContent, /Webull 持仓已实时更新.*Futu 持仓已实时更新/);
+  }
+  {
+    const calls = [];
+    let webullChecks = 0;
+    const { context, expire } = setup(async (path) => {
+      calls.push(path);
+      if (path === '/api/portfolio/positions') return response({ sync_state: 'awaiting_webull', futu_source: 'snapshot', futu_sync_state: 'awaiting_futu' }, 202);
+      if (path === '/api/futu/positions') return response({ futu_source: 'live', futu_sync_state: 'ready' });
+      webullChecks += 1;
+      return response({ sync_state: webullChecks === 1 ? 'awaiting_webull' : 'ready', positions: [] });
+    });
+    const pending = context.syncWebullPortfolio();
+    await new Promise(setImmediate);
+    expire(5000);
+    await new Promise(setImmediate);
+    assert.equal(calls.filter((path) => path === '/api/futu/positions').length, 1);
+    expire(5000);
+    const result = await pending;
+    assert.equal(calls.filter((path) => path === '/api/futu/positions').length, 1, 'successful Futu sync must not restart during Webull polling');
+    assert.equal(result.futu_source, 'live');
+  }
+  {
+    const { context, expire } = setup(async (path) => {
+      if (path === '/api/portfolio/positions') return response({ sync_state: 'awaiting_webull', futu_source: 'snapshot', futu_sync_state: 'awaiting_futu' }, 202);
+      if (path === '/api/futu/positions') return response({ error: 'Futu connection interrupted' }, 500);
+      return response({ positions: [], sync_state: 'ready', webull_source: 'live' });
+    });
+    const status = { textContent: '' };
+    const pending = context.runPortfolioSync({ disabled: false }, status);
+    await new Promise(setImmediate);
+    expire(5000);
+    await pending;
+    assert.match(status.textContent, /Webull 持仓已实时更新.*Futu connection interrupted/);
+  }
+  {
+    const { context, updates } = setup(async () => response({ sync_state: 'failed', warning: 'Webull offline', futu_source: 'live', futu_positions: [] }));
+    const status = { textContent: '' };
+    await context.runPortfolioSync({ disabled: false }, status);
+    assert.equal(updates(), 0, 'missing Webull data must not clear current holdings');
+    assert.match(status.textContent, /Webull offline.*Futu 实时数据已获取/);
+  }
+  {
     const warning = '实时同步失败，显示上次成功数据：请在 Webull App 完成验证';
     const { context } = setup(async () => response({ warning }));
     const status = { textContent: '' };

@@ -16,7 +16,7 @@ connection = HTTPConnection("127.0.0.1", server.server_port)
 connection.request("GET", "/health")
 response = connection.getresponse()
 assert response.status == 200
-assert json.loads(response.read()) == {"service": "invest-portfolio", "version": 2}
+assert json.loads(response.read()) == {"service": "invest-portfolio", "version": 3}
 
 connection.request("GET", "/index.html")
 response = connection.getresponse()
@@ -44,6 +44,12 @@ with patch("server.get_positions", return_value={"sync_state": "awaiting_webull"
     response = connection.getresponse()
     assert response.status == 202
     assert json.loads(response.read())["sync_state"] == "awaiting_webull"
+
+with patch("server.get_futu_positions", return_value={"futu_source": "snapshot", "futu_sync_state": "awaiting_futu"}):
+    connection.request("GET", "/api/futu/positions", headers={"Cookie": cookie})
+    response = connection.getresponse()
+    assert response.status == 202
+    assert json.loads(response.read())["futu_sync_state"] == "awaiting_futu"
 
 server.shutdown()
 print("access control check passed")

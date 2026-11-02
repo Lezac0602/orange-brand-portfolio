@@ -36,7 +36,7 @@ def service_ready():
         response = connection.getresponse()
         data = json.loads(response.read())
         return (response.status == 200 and isinstance(data, dict)
-                and data.get("service") == "invest-portfolio" and data.get("version") == 2)
+                and data.get("service") == "invest-portfolio" and data.get("version") == 3)
     except (OSError, ValueError, http.client.HTTPException):
         return False
     finally:

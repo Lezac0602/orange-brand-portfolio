@@ -348,22 +348,50 @@ async function fetchPortfolioJson(path, timeoutMs = 60000) {
   }
 }
 
+function portfolioSyncStatus(data) {
+  const webull = data.sync_state === 'awaiting_webull'
+    ? `Webull：${data.message || '请在手机 App 完成验证，验证后自动继续同步。'}`
+    : data.warning || 'Webull 持仓已实时更新';
+  const futu = !data.futu_source ? '' : data.futu_sync_state === 'awaiting_futu'
+    ? `Futu：${data.futu_warning || '请在 FutuOpenD 完成登录验证，登录后自动继续同步。'}`
+    : data.futu_source === 'live' ? (Array.isArray(data.positions) ? 'Futu 持仓已实时更新' : 'Futu 实时数据已获取，Webull 数据就绪后更新合并地图')
+    : `Futu 使用缓存：${data.futu_warning || 'FutuOpenD 未连接'}`;
+  return [webull, futu].filter(Boolean).join('；');
+}
+
 async function fetchSynchronizedPortfolio(path, onProgress, timeoutMs = 60000) {
   const deadline = Date.now() + 300000;
-  while (Date.now() < deadline) {
-    const data = await fetchPortfolioJson(path, timeoutMs);
-    if (data.sync_state !== 'awaiting_webull') return data;
-    if (onProgress) onProgress(data.message || '请在 Webull App 完成验证，验证后自动继续同步。');
+  let data = await fetchPortfolioJson(path, timeoutMs);
+  while (data.sync_state === 'awaiting_webull' || data.futu_sync_state === 'awaiting_futu') {
+    if (onProgress) onProgress(portfolioSyncStatus(data), data);
+    if (Date.now() >= deadline) throw new Error(`${portfolioSyncStatus(data)}；等待验证已超时，请完成验证后重新同步。`);
     await new Promise((resolve) => setTimeout(resolve, 5000));
+    const requests = [];
+    if (data.sync_state === 'awaiting_webull') {
+      const webullPath = path === '/api/portfolio/positions' ? '/api/webull/positions' : path;
+      requests.push(fetchPortfolioJson(webullPath, timeoutMs).then(
+        (result) => { data = { ...data, sync_state: 'ready', message: '', warning: '', ...result }; },
+        (error) => { data = { ...data, sync_state: 'failed', warning: `Webull 同步失败：${error.message}` }; }
+      ));
+    }
+    if (data.futu_sync_state === 'awaiting_futu') {
+      requests.push(fetchPortfolioJson('/api/futu/positions', timeoutMs).then(
+        (result) => { data = { ...data, futu_sync_state: 'ready', futu_warning: '', ...result }; },
+        (error) => { data = { ...data, futu_sync_state: 'failed', futu_warning: `Futu 同步失败：${error.message}` }; }
+      ));
+    }
+    await Promise.all(requests);
   }
-  throw new Error('等待 Webull 验证已超时。请确认手机 App 已完成授权，再点击同步重新开始。');
+  return data;
 }
 
 function syncWebullPortfolio(onProgress) {
   webullSyncPromise ||= fetchSynchronizedPortfolio('/api/portfolio/positions', onProgress)
     .then((data) => {
-      applyWebullPortfolio(data);
-      refreshPortfolioViews();
+      if (Array.isArray(data.positions)) {
+        applyWebullPortfolio(data);
+        refreshPortfolioViews();
+      }
       return data;
     })
     .finally(() => { webullSyncPromise = null; });
@@ -476,15 +504,16 @@ function renderPortfolioAnalytics(data) {
 
 async function runPortfolioSync(button, status) {
   button.disabled = true;
-  if (status) status.textContent = '正在检查 Webull 授权并同步持仓…';
+  if (status) status.textContent = '正在同时同步 Webull 和 Futu，检查授权与连接…';
   try {
-    const data = await syncWebullPortfolio((message) => { if (status) status.textContent = message; });
-    if (status) status.textContent = data.warning || '持仓地图已实时更新';
-    if (status && !data.warning) {
-      status.textContent = data.futu_source === 'live'
-        ? 'Webull + Futu 持仓已实时更新'
-        : `Webull 已实时更新；Futu 使用缓存：${data.futu_warning || 'FutuOpenD 未连接'}`;
-    }
+    const data = await syncWebullPortfolio((message, partial) => {
+      if (status) status.textContent = message;
+      if (partial?.futu_source && Array.isArray(partial.positions)) {
+        applyWebullPortfolio(partial);
+        refreshPortfolioViews();
+      }
+    });
+    if (status) status.textContent = portfolioSyncStatus(data);
   } catch (error) {
     if (status) status.textContent = `同步失败：${error.message}`;
   } finally {

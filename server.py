@@ -5,11 +5,13 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
 import webbrowser
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from http.cookies import SimpleCookie
@@ -30,6 +32,8 @@ config = configparser.ConfigParser()
 config.read([ROOT / ".webull.ini", ROOT / ".futu.ini", ROOT / ".portfolio.ini"], encoding="utf-8")
 trade_client = None
 trade_client_lock = threading.Lock()
+futu_opend_process = None
+futu_opend_lock = threading.Lock()
 POSITIONS_CACHE = ROOT / ".webull-positions.json"
 COST_BASELINE = ROOT / ".webull-cost-basis.json"
 FUTU_CACHE = ROOT / ".futu-positions.json"
@@ -37,6 +41,10 @@ WEBULL_VERIFICATION_MESSAGE = "请打开手机 Webull App 完成 API 授权验�
 
 
 class WebullVerificationRequired(RuntimeError):
+    pass
+
+
+class FutuVerificationRequired(RuntimeError):
     pass
 
 
@@ -162,6 +170,19 @@ def get_futu_cached_portfolio():
     return get_futu_portfolio_snapshot()
 
 
+def start_futu_opend(host):
+    global futu_opend_process
+    if os.name != "nt" or host not in {"127.0.0.1", "localhost"} or not os.environ.get("APPDATA"):
+        return False
+    executable = Path(os.environ["APPDATA"]) / "Futu_OpenD" / "Futu_OpenD.exe"
+    if not executable.is_file():
+        return False
+    with futu_opend_lock:
+        if futu_opend_process is None or futu_opend_process.poll() is not None:
+            futu_opend_process = subprocess.Popen([str(executable)], cwd=executable.parent)
+    return True
+
+
 def get_futu_portfolio_live():
     try:
         from futu import (
@@ -187,6 +208,8 @@ def get_futu_portfolio_live():
         with socket.create_connection((host, port), timeout=0.5):
             pass
     except OSError as error:
+        if start_futu_opend(host):
+            raise FutuVerificationRequired("已打开 FutuOpenD，请在窗口中登录并完成验证；本页会自动继续同步富途持仓。") from error
         raise RuntimeError("请先启动 FutuOpenD 并登录富途账户，再次同步即可更新富途持仓。") from error
 
     try:
@@ -206,6 +229,8 @@ def get_futu_portfolio_live():
     try:
         ret, accounts = context.get_acc_list()
         if ret != RET_OK:
+            if any(word in str(accounts).lower() for word in ("login", "log in", "登录", "登錄")):
+                raise FutuVerificationRequired("请在 FutuOpenD 完成登录验证；本页会自动继续同步富途持仓。")
             raise RuntimeError(f"Futu account query failed: {accounts}")
 
         accounts = accounts[accounts["trd_env"] == trd_env]
@@ -292,12 +317,14 @@ def get_futu_portfolio():
         }, ensure_ascii=False, indent=2), encoding="utf-8")
         return positions, cash_usd, {
             "futu_source": "live",
+            "futu_sync_state": "ready",
             "futu_account_ids": account_ids,
         }
     except Exception as error:
         positions, cash_usd = get_futu_cached_portfolio()
         return positions, cash_usd, {
             "futu_source": "snapshot",
+            "futu_sync_state": "awaiting_futu" if isinstance(error, FutuVerificationRequired) else "failed",
             "futu_warning": str(error),
         }
 
@@ -534,7 +561,7 @@ def calculate_portfolio_analytics(opening_positions, current_positions, fills, t
 
 def get_portfolio_analytics():
     baseline = ensure_cost_baseline()
-    live = get_positions()
+    live = get_webull_positions()
     if live.get("sync_state") == "awaiting_webull":
         return live
     if live.get("warning"):
@@ -578,7 +605,7 @@ def get_portfolio_analytics():
     return result
 
 
-def get_positions():
+def get_webull_positions():
     global trade_client
     cache_path = POSITIONS_CACHE
     if cache_path.exists():
@@ -613,7 +640,6 @@ def get_positions():
                 "balance": balance,
             })
 
-        futu_positions, futu_cash, futu_status = get_futu_portfolio()
         data = {
             "accounts": result,
             "positions": normalize_positions(result),
@@ -621,28 +647,44 @@ def get_positions():
                 (cash_balance_usd(item["balance"]) for item in result),
                 Decimal("0"),
             )),
-            "futu_positions": futu_positions,
-            "futu_cash_usd": futu_cash,
-            **futu_status,
+            "webull_source": "live",
+            "sync_state": "ready",
         }
         cache_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         return data
     except WebullVerificationRequired as error:
-        return {"sync_state": "awaiting_webull", "message": str(error)}
+        return {**get_webull_cached_positions(), "sync_state": "awaiting_webull", "message": str(error)}
     except Exception as error:
         if isinstance(error, ServerException) and error.get_http_status() == 401:
             with trade_client_lock:
                 trade_client = None
-            return {"sync_state": "awaiting_webull", "message": "Webull 授权已失效，正在重新发起验证，请留意手机 App。"}
-        if not cache_path.exists():
-            raise
-        futu_positions, futu_cash, futu_status = get_futu_portfolio()
-        data = json.loads(cache_path.read_text(encoding="utf-8"))
-        data["futu_positions"] = futu_positions
-        data["futu_cash_usd"] = futu_cash
-        data.update(futu_status)
-        data["warning"] = f"实时同步失败，显示上次成功数据：{error}"
+            return {**get_webull_cached_positions(), "sync_state": "awaiting_webull", "message": "Webull 授权已失效，正在重新发起验证，请留意手机 App。"}
+        data = get_webull_cached_positions()
+        data["sync_state"] = "failed"
+        data["warning"] = f"Webull 实时同步失败，{'显示上次成功数据' if 'positions' in data else '保留当前页面数据'}：{error}"
         return data
+
+
+def get_webull_cached_positions():
+    if not POSITIONS_CACHE.exists():
+        return {"webull_source": "unavailable"}
+    cached = json.loads(POSITIONS_CACHE.read_text(encoding="utf-8"))
+    return {
+        **{key: cached[key] for key in ("accounts", "positions", "webull_cash_usd") if key in cached},
+        "webull_source": "snapshot",
+    }
+
+
+def get_futu_positions():
+    positions, cash, status = get_futu_portfolio()
+    return {"futu_positions": positions, "futu_cash_usd": cash, **status}
+
+
+def get_positions():
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        webull = executor.submit(get_webull_positions)
+        futu = executor.submit(get_futu_positions)
+        return {**webull.result(), **futu.result()}
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -709,7 +751,7 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         self.path = urlsplit(self.path).path
         if self.path == "/health":
-            return self._send_json({"service": "invest-portfolio", "version": 2})
+            return self._send_json({"service": "invest-portfolio", "version": 3})
         if self.path == "/login":
             return self._show_login("请先设置 PORTFOLIO_VIEW_PASSWORD" if not view_password() else "")
         if not self._is_authenticated():
@@ -722,7 +764,8 @@ class Handler(SimpleHTTPRequestHandler):
             return super().do_GET()
         routes = {
             "/api/portfolio/positions": get_positions,
-            "/api/webull/positions": get_positions,
+            "/api/webull/positions": get_webull_positions,
+            "/api/futu/positions": get_futu_positions,
             "/api/webull/analytics": get_portfolio_analytics,
         }
         if self.path not in routes:
@@ -731,7 +774,7 @@ class Handler(SimpleHTTPRequestHandler):
 
         try:
             body = routes[self.path]()
-            status = 202 if body.get("sync_state") == "awaiting_webull" else 200
+            status = 202 if body.get("sync_state") == "awaiting_webull" or body.get("futu_sync_state") == "awaiting_futu" else 200
         except Exception as error:
             body = {"error": str(error)}
             status = 500
