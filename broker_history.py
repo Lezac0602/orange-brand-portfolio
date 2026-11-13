@@ -174,7 +174,8 @@ def get_webull_dividends(start, end, import_path):
             if start.date().isoformat() <= row["date"] <= end.date().isoformat():
                 amounts[row["symbol"]] += number(row["amount"])
         complete = saved["period_start"] <= start.date().isoformat() and saved["as_of"] >= end.date().isoformat()
-        return dict(amounts), complete, [f"Webull 分红来自导入账单，覆盖至 {saved['as_of']}" + ("；请补齐统计区间账单" if not complete else "")]
+        source = "Webull 分红已从客户端资金流水核对，含预扣税及代收费用" if saved.get("source") == "desktop_cashflow" else "Webull 分红来自导入账单"
+        return dict(amounts), complete, [f"{source}，覆盖至 {saved['as_of']}" + ("；请补齐统计区间账单" if not complete else "")]
     # The HK cash-activity endpoint returned 404; import actual payouts, never estimate them.
     return {}, False, ["Webull 香港分红流水接口暂不可用，请导入该统计区间的美元净分红账单；分红及含分红总盈亏待补齐"]
 

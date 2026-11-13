@@ -1,12 +1,12 @@
 import json
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from broker_history import futu_dividends, futu_fills, import_webull_dividends
+from broker_history import futu_dividends, futu_fills, get_webull_dividends, import_webull_dividends
 from portfolio_analytics import calculate_portfolio_analytics, merge_portfolio_analytics
 
 
@@ -132,6 +132,25 @@ class CombinedAnalyticsTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     import_webull_dividends(bad, "2026-07-19", "2026-11-13", path)
                 self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+    def test_verified_webull_cashflow_includes_tax_and_collection_fees_by_period(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dividends.json"
+            csv = "date,symbol,amount,currency\n2026-07-31,TEST,2.00,USD\n2026-09-30,TEST,1.00,USD\n2026-09-30,TEST,-0.30,USD\n2026-09-30,TEST,-0.01,USD\n"
+            import_webull_dividends(csv, "2026-07-19", "2026-11-13", path)
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            saved["source"] = "desktop_cashflow"
+            path.write_text(json.dumps(saved), encoding="utf-8")
+            end = datetime(2026, 11, 13, tzinfo=timezone.utc)
+            amounts, complete, warnings = get_webull_dividends(datetime(2026, 7, 19, tzinfo=timezone.utc), end, path)
+            self.assertEqual(amounts["TEST"], Decimal("2.69"))
+            self.assertTrue(complete)
+            self.assertIn("资金流水", warnings[0])
+            amounts, complete, _ = get_webull_dividends(datetime(2026, 8, 13, tzinfo=timezone.utc), end, path)
+            self.assertEqual(amounts["TEST"], Decimal("0.69"))
+            self.assertTrue(complete)
+            _, complete, _ = get_webull_dividends(datetime(2026, 8, 13, tzinfo=timezone.utc), datetime(2026, 11, 14, tzinfo=timezone.utc), path)
+            self.assertFalse(complete)
 
 
 if __name__ == "__main__":

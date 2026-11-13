@@ -452,7 +452,7 @@ function ensurePortfolioAnalyticsSection() {
     </details>
     <details class="analytics-import">
       <summary>导入 Webull 分红账单</summary>
-      <p>Webull 香港分红接口不可用时，可导入已核对的净分红 CSV。表头为 date,symbol,amount,currency，例如 2026-10-30,SPY,0.36,USD。税费也可另列负数行。请包含覆盖期间内的全部美股分红；每次导入将替换此前的导入记录。空记录模板可用于确认该期间没有分红。</p>
+      <p>在 Webull「历史记录 → 资金流水」筛选「分红」，核对所选日期内的美元到账记录和相关预扣税，再整理为净分红 CSV。表头为 date,symbol,amount,currency，例如 2026-10-30,SPY,0.36,USD。税前分红和预扣税可分别列为正数和负数，已是税后金额的记录请勿重复扣税。请包含覆盖期间内的全部美股分红；每次导入将替换此前的导入记录。空记录模板可用于确认该期间没有分红。</p>
       <a href="data:text/csv;charset=utf-8,date%2Csymbol%2Camount%2Ccurrency%0A" download="webull-dividends.csv">下载 CSV 模板</a><br>
       <label>覆盖起始 <input id="dividendPeriodStart" type="date" required></label>
       <label>覆盖截至 <input id="dividendPeriodEnd" type="date" required></label>
