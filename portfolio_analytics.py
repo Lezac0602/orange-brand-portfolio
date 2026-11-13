@@ -112,19 +112,26 @@ def replay_fills(opening_positions, fills):
     opening = combine_positions(opening_positions)
     book = {symbol: {**instrument_fields(row), "quantity": row["quantity"], "cost": row["cost_value"]} for symbol, row in opening.items()}
     stats = defaultdict(lambda: {"buy_quantity": Decimal(0), "buy_cost": Decimal(0),
-        "realized": Decimal(0), "unmatched_sell": Decimal(0)})
+        "realized": Decimal(0), "unmatched_sell": Decimal(0), "quantity_factor": Decimal(1)})
     for order in sorted(fills, key=lambda row: order_time(row) or datetime.min.replace(tzinfo=timezone.utc)):
         symbol = str(order.get("symbol", "")).upper()
         side = str(order.get("side", "")).upper()
         qty, price = number(order.get("filled_quantity")), number(order.get("filled_price"))
         is_option = order.get("instrument_type") == "OPTION"
-        if not symbol or qty <= 0 or side not in ({"BUY", "SELL", "SELL_SHORT", "BUY_BACK"} if is_option else {"BUY", "SELL"}):
+        if symbol and side == "SPLIT" and not is_option and number(order.get("share_factor")) > 0:
+            factor = number(order["share_factor"])
+            if symbol in book:
+                book[symbol]["quantity"] *= factor
+            stats[symbol]["buy_quantity"] *= factor
+            stats[symbol]["quantity_factor"] *= factor
+            continue
+        if not symbol or qty <= 0 or side not in {"BUY", "SELL", "SHORT", "SELL_SHORT", "BUY_BACK"}:
             continue
         position = book.setdefault(symbol, {**instrument_fields(order), "quantity": Decimal(0), "cost": Decimal(0)})
         item = stats[symbol]
-        if is_option:
+        if is_option or side in {"SHORT", "SELL_SHORT", "BUY_BACK"} or position["quantity"] < 0:
             direction = Decimal(1) if side in {"BUY", "BUY_BACK"} else Decimal(-1)
-            price *= number(order["multiplier"])
+            price *= number(order.get("multiplier", 1))
             if position["quantity"] * direction < 0:
                 matched = min(qty, abs(position["quantity"]))
                 average = position["cost"] / position["quantity"]
@@ -132,7 +139,7 @@ def replay_fills(opening_positions, fills):
                 position["cost"] += direction * matched * average
                 position["quantity"] += direction * matched
                 qty -= matched
-            if qty and side == "BUY_BACK":
+            if qty and (side == "BUY_BACK" or (not is_option and side == "SELL")):
                 item["unmatched_sell"] += qty
             elif qty:
                 position["quantity"] += direction * qty
@@ -170,12 +177,19 @@ def summarize(rows, total_cash):
     pnl = totals["total_total_pnl"]
     totals["total_pnl"] = totals.pop("total_total_pnl")
     dividends = totals["total_dividends"]
+    verified = [row for row in rows if row["total_pnl"] is not None]
+    verified_pnl = sum((number(row["total_pnl"]) for row in verified), Decimal(0))
+    verified_cost = sum((number(row["invested_value"]) for row in verified), Decimal(0))
     return {**totals, "rows": rows, "total_market_value": str(market), "total_funds": str(funds),
         "total_cash": str(total_cash), "invested_value": str(invested),
         "total_dividend_pct": str(number(dividends) / invested * 100) if dividends is not None and invested else None,
         "invested_fund_weight_pct": str(market / funds * 100 if funds else 0),
         "return_methods": {
-            "simple": {"rate_pct": str(number(pnl) / invested * 100) if pnl is not None and invested else None, "pnl": pnl},
+            "simple": {"rate_pct": str(number(pnl) / invested * 100) if pnl is not None and invested else None, "pnl": pnl,
+                "verified_rate_pct": str(verified_pnl / verified_cost * 100) if verified_cost else None,
+                "verified_pnl": str(verified_pnl), "verified_cost": str(verified_cost),
+                "excluded_symbols": [row["symbol"] for row in rows if row["total_pnl"] is None],
+                "reason": "待核对交易或期初数据：" + "、".join(row["symbol"] for row in rows if row["total_pnl"] is None) if pnl is None else "区间总盈亏 ÷ 累计投入成本；未年化"},
             "money_weighted": {"rate_pct": None, "reason": "缺少两家券商完整的入金/出金时间序列"},
             "time_weighted": {"rate_pct": None, "reason": "缺少现金流节点的历史账户净值"},
         }}
@@ -198,8 +212,8 @@ def calculate_portfolio_analytics(opening_positions, current_positions, fills, t
         metadata = instrument_fields(live or calculated)
         multiplier = number(metadata.get("multiplier", 1))
         is_option = metadata.get("instrument_type") == "OPTION"
-        historical_qty = (abs(number(initial.get("quantity"))) if is_option else number(initial.get("quantity"))) + item["buy_quantity"]
-        invested = (abs(number(initial.get("cost_value"))) if is_option else number(initial.get("cost_value"))) + item["buy_cost"]
+        historical_qty = abs(number(initial.get("quantity"))) * item["quantity_factor"] + item["buy_quantity"]
+        invested = abs(number(initial.get("cost_value"))) + item["buy_cost"]
         calculated_cost = calculated["cost"] / calculated["quantity"] / multiplier if calculated["quantity"] else Decimal(0)
         reconciled = (abs(calculated["quantity"] - qty) <= Decimal("0.00001")
             and (not qty or abs(calculated_cost - position_cost) <= Decimal("0.03")) and not item["unmatched_sell"])
@@ -241,7 +255,26 @@ def value_period_analytics(result, prices):
     if result["total_dividends"] is None:
         recalculated["total_dividends"] = recalculated["total_dividend_pct"] = None
         recalculated["total_pnl"] = recalculated["return_methods"]["simple"]["rate_pct"] = recalculated["return_methods"]["simple"]["pnl"] = None
-    return {**result, **recalculated}
+    result = {**result, **recalculated}
+    audit = result.get("cashflow_audit")
+    if audit is not None:
+        reason = audit["reason"]
+        rate = None
+        if audit.get("verified") and audit.get("external_flow_count") == 0 and all(row["reconciled"] and row["total_pnl"] is not None for row in rows):
+            opening_cash = number(result["total_cash"]) - number(audit["net_cash_change"])
+            opening_market = sum((number(row["opening_quantity"]) * number(prices.get(row["symbol"])) * number(row.get("multiplier", 1)) for row in rows), Decimal(0))
+            opening_funds = opening_cash + opening_market
+            result["opening_funds"] = str(opening_funds)
+            if opening_funds > 0 and number(result["total_funds"]) > 0:
+                rate = str((number(result["total_funds"]) / opening_funds - 1) * 100)
+                reason = "已核对逐日美元流水；区间无外部现金流，收益未年化"
+            else:
+                reason = "期初或期末美元净资产非正，暂不能计算加权收益率"
+        elif audit.get("verified"):
+            reason = "存在外部现金流，需补齐现金流时间及节点净值" if audit.get("external_flow_count") != 0 else "持仓、分红或期初价格未完整核对，暂不能计算加权收益率"
+        for method in ("money_weighted", "time_weighted"):
+            result["return_methods"][method] = {"rate_pct": rate, "reason": reason}
+    return result
 
 
 def option_profit_summary(rows):
@@ -286,4 +319,15 @@ def merge_portfolio_analytics(results):
         if source["total_pnl"] is None:
             result["total_pnl"] = result["return_methods"]["simple"]["rate_pct"] = result["return_methods"]["simple"]["pnl"] = None
     result["option_summary"] = option_profit_summary(rows)
+    result["broker_return_methods"] = {}
+    for broker in {item.get("broker", "") for item in results}:
+        accounts = [item for item in results if item.get("broker", "") == broker]
+        available = all(item["return_methods"][method]["rate_pct"] is not None for item in accounts for method in ("money_weighted", "time_weighted"))
+        rate = None
+        if available:
+            opening = sum((number(item["opening_funds"]) for item in accounts), Decimal(0))
+            closing = sum((number(item["total_funds"]) for item in accounts), Decimal(0))
+            rate = str((closing / opening - 1) * 100)
+        reason = accounts[0]["return_methods"]["money_weighted"]["reason"] if available else "；".join(dict.fromkeys(item["return_methods"]["money_weighted"]["reason"] for item in accounts if item["return_methods"]["money_weighted"]["rate_pct"] is None))
+        result["broker_return_methods"][broker] = {method: {"rate_pct": rate, "reason": reason} for method in ("money_weighted", "time_weighted")}
     return result

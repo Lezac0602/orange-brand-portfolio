@@ -42,4 +42,25 @@ context.renderPortfolioAnalytics({ ...data, rows: [] });
 assert.equal(nodes.portfolioOptionsTable.hidden, true, 'A period without options must hide the old contract rows');
 context.renderPortfolioAnalytics({ ...data, option_summary: { realized_pnl: null, by_broker: {} } });
 assert.match(optionFoot.innerHTML, /待补齐/, 'Missing option history must not be displayed as zero profit');
+context.renderPortfolioAnalytics({ ...data, return_methods: {
+  simple: { rate_pct: null, verified_rate_pct: '12.345', verified_pnl: '123.45', verified_cost: '1000', excluded_symbols: ['MISSING'] },
+  money_weighted: { rate_pct: null, reason: 'Webull 资金流水暂不可用' },
+  time_weighted: { rate_pct: null, reason: 'Webull 资金流水暂不可用' }
+}, broker_return_methods: { Futu: {
+  money_weighted: { rate_pct: '25.55', reason: '区间无外部现金流' },
+  time_weighted: { rate_pct: '25.55', reason: '区间无外部现金流' }
+} } });
+assert.match(nodes.portfolioReturnSummary.innerHTML, /简单收益率 · 已核对部分/);
+assert.match(nodes.portfolioReturnSummary.innerHTML, /12.35%/);
+assert.match(nodes.portfolioReturnSummary.innerHTML, /暂不含 MISSING，非完整账户收益率/);
+assert.match(nodes.portfolioReturnSummary.innerHTML, /资金加权收益率 · 富途/);
+assert.match(nodes.portfolioReturnSummary.innerHTML, /时间加权收益率 · 富途/);
+assert.match(nodes.portfolioReturnSummary.innerHTML, /25.55%/);
+context.renderPortfolioAnalytics({ ...data, return_methods: {
+  money_weighted: { rate_pct: '9.876', reason: '完整合并数据' },
+  time_weighted: { rate_pct: '8.765', reason: '完整合并数据' }
+} });
+assert.match(nodes.portfolioReturnSummary.innerHTML, /9.88%/);
+assert.match(nodes.portfolioReturnSummary.innerHTML, /8.77%/);
+assert.doesNotMatch(nodes.portfolioReturnSummary.innerHTML, /资金加权收益率 · 富途/);
 console.log('historical option display checks passed');

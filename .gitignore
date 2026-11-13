@@ -9,6 +9,8 @@
 .futu-history.tmp
 .opening-prices.json
 .opening-prices.tmp
+.corporate-actions.json
+.corporate-actions.tmp
 .webull-dividends.json
 .webull-dividends.tmp
 __pycache__/

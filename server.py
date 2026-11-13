@@ -18,8 +18,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from portfolio_analytics import analytics_window, calculate_portfolio_analytics, futu_instrument, instrument_fields, merge_portfolio_analytics, number, opening_positions_at, option_contract, order_time, value_period_analytics
-from broker_history import get_futu_history, get_opening_prices, get_webull_dividends, import_webull_dividends
+from portfolio_analytics import analytics_window, calculate_portfolio_analytics, combine_positions, futu_instrument, instrument_fields, merge_portfolio_analytics, number, opening_positions_at, option_contract, order_time, replay_fills, value_period_analytics
+from broker_history import get_futu_history, get_opening_prices, get_split_events, get_webull_dividends, import_webull_dividends
 
 from webull.core.request import ApiRequest
 from webull.core.client import ApiClient
@@ -43,6 +43,7 @@ FUTU_CACHE = ROOT / ".futu-positions.json"
 FUTU_HISTORY = ROOT / ".futu-history.json"
 WEBULL_DIVIDENDS = ROOT / ".webull-dividends.json"
 OPENING_PRICES = ROOT / ".opening-prices.json"
+CORPORATE_ACTIONS = ROOT / ".corporate-actions.json"
 WEBULL_VERIFICATION_MESSAGE = "请打开手机 Webull App 完成 API 授权验证；本页会自动检查，验证通过后继续同步。"
 
 
@@ -309,13 +310,18 @@ def get_futu_portfolio_live(analytics_start=None):
             )
             if ret != RET_OK:
                 raise RuntimeError(f"Futu asset query failed: {account_info}")
-            cash = number(account_info.iloc[0].get("cash")) if not account_info.empty else Decimal(0)
+            cash_field = "us_cash" if currency_name == "USD" else "cash"
+            if account_info.empty or account_info.iloc[0].get(cash_field) is None:
+                raise RuntimeError("富途未返回所选币种现金，无法计算账户资产")
+            cash = Decimal(str(account_info.iloc[0][cash_field]))
+            if not cash.is_finite():
+                raise RuntimeError("富途返回的现金余额无效，无法计算账户资产")
             cash_usd += cash
             if analytics_start is not None:
-                opening, fills, dividends, complete, warnings = get_futu_history(
-                    context, acc_id, trd_env, market, analytics_start, account_positions, FUTU_HISTORY)
+                opening, fills, dividends, complete, warnings, cashflow = get_futu_history(
+                    context, acc_id, trd_env, market, analytics_start, account_positions, FUTU_HISTORY, include_cashflows=True)
                 result = calculate_portfolio_analytics(opening, account_positions, fills, cash, dividends, complete)
-                result.update({"broker": "Futu", "filled_orders": len(fills), "warnings": warnings})
+                result.update({"broker": "Futu", "filled_orders": len(fills), "warnings": warnings, "cashflow_audit": cashflow})
                 analytics.append(result)
 
         normalized = []
@@ -491,22 +497,38 @@ def get_webull_analytics(baseline, start=None):
                 fills.append({**order, **webull_option(order)} if order.get("instrument_type") == "OPTION" else order)
 
     opening = [row for row in baseline.get("positions", []) if row.get("currency", "USD") == "USD"]
+    current = [row for row in live.get("positions", []) if row.get("currency", "USD") == "USD"]
+    _, book, _ = replay_fills(opening, fills)
+    positions = combine_positions(current)
+    mismatched = {symbol for symbol in set(book) | set(positions)
+        if (book.get(symbol, {}).get("instrument_type") != "OPTION"
+            and abs(number(book.get(symbol, {}).get("quantity")) - number(positions.get(symbol, {}).get("quantity"))) > Decimal("0.00001"))}
+    action_warnings = []
+    if mismatched:
+        try:
+            actions = get_split_events(mismatched, snapshot_at, datetime.now(timezone.utc),
+                get_futu_setting("FUTU_HOST", "host", "127.0.0.1"), int(get_futu_setting("FUTU_PORT", "port", "11111")), CORPORATE_ACTIONS)
+            fills.extend(actions)
+            if actions:
+                action_warnings.append("已按富途公司行动记录调整拆股股数及每股成本：" + "、".join(sorted({row["symbol"] for row in actions})))
+        except Exception:
+            action_warnings.append("拆股记录暂未取得，数量差异仍需核对")
     if start > snapshot_at:
         opening = opening_positions_at(opening, fills, start)
     fills = [row for row in fills if order_time(row) >= start]
     dividends, complete, warnings = get_webull_dividends(start, datetime.now(timezone.utc), WEBULL_DIVIDENDS)
     result = calculate_portfolio_analytics(
         opening,
-        [row for row in live.get("positions", []) if row.get("currency", "USD") == "USD"], fills,
+        current, fills,
         live.get("webull_cash_usd", "0"), dividends, complete,
     )
     result.update({
         "as_of": datetime.now(timezone.utc).isoformat(),
         "period_start": start.isoformat(),
-        "filled_orders": len(fills),
+        "filled_orders": sum(row.get("side") != "SPLIT" for row in fills),
         "fees_included": False,
         "broker": "Webull",
-        "warnings": warnings,
+        "warnings": warnings + action_warnings,
     })
     return result
 
@@ -544,6 +566,8 @@ def get_portfolio_analytics(period="all"):
         price_warnings.append("缺少期初历史价格：" + "、".join(sorted(symbols - prices.keys())) + "；对应区间总盈亏待补齐")
     sources = [value_period_analytics(item, prices) for item in sources]
     result = merge_portfolio_analytics(sources)
+    for method in ("money_weighted", "time_weighted"):
+        result["return_methods"][method]["reason"] = "Webull 入出金数据尚未补齐，两家合并收益率暂不可用"
     result.update({**window, "as_of": datetime.now(timezone.utc).isoformat(),
         "filled_orders": sum(item["filled_orders"] for item in sources), "fees_included": False,
         "known_dividends": str(sum((number(item["total_dividends"]) for item in sources), Decimal(0))),

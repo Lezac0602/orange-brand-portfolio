@@ -15,7 +15,43 @@ from portfolio_analytics import combine_positions, futu_instrument, futu_quote_c
 HISTORY_LOCK = threading.Lock()
 IMPORT_LOCK = threading.Lock()
 PRICE_LOCK = threading.Lock()
+ACTION_LOCK = threading.Lock()
 US_TIME = ZoneInfo("America/New_York")
+
+
+def get_split_events(symbols, start, end, host, port, path):
+    from futu import OpenQuoteContext, RET_OK
+
+    events = []
+    with ACTION_LOCK:
+        cache = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        missing = sorted(symbol for symbol in symbols if cache.get(symbol, {}).get("as_of") != end.date().isoformat())
+        if missing:
+            context = OpenQuoteContext(host=host, port=port)
+            try:
+                for index, symbol in enumerate(missing):
+                    if index:
+                        time.sleep(1.05)
+                    ret, data = context.get_rehab("US." + symbol)
+                    if ret != RET_OK:
+                        continue
+                    actions = []
+                    for row in data.to_dict("records"):
+                        ratio = number(row.get("split_ratio"))
+                        if ratio <= 0 or ratio == 1:
+                            continue
+                        effective = datetime.fromisoformat(str(row["ex_div_date"])[:10]).replace(tzinfo=US_TIME)
+                        actions.append({"symbol": symbol, "side": "SPLIT", "share_factor": str(1 / ratio),
+                            "filled_time_at": effective.astimezone(timezone.utc).isoformat()})
+                    cache[symbol] = {"as_of": end.date().isoformat(), "events": actions}
+                temporary = path.with_suffix(".tmp")
+                temporary.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+                temporary.replace(path)
+            finally:
+                context.close()
+        for symbol in symbols:
+            events.extend(row for row in cache.get(symbol, {}).get("events", []) if start <= order_time(row) <= end)
+    return events
 
 
 def get_opening_prices(symbols, start, host, port, path):
@@ -90,7 +126,59 @@ def futu_dividends(records, symbols, today):
     return dict(amounts), not warnings, list(dict.fromkeys(warnings))
 
 
-def get_futu_history(context, acc_id, trd_env, market, start, positions, cache_path):
+def audit_futu_cashflows(records, fills, start):
+    expected = defaultdict(list)
+    stocks = defaultdict(lambda: Decimal(0))
+    for row in fills:
+        day = order_time(row).astimezone(US_TIME).date().isoformat()
+        amount = number(row["filled_quantity"]) * number(row["filled_price"]) * number(row.get("multiplier", 1))
+        amount *= 1 if row["side"] in {"SELL", "SELL_SHORT", "SHORT"} else -1
+        if row.get("instrument_type") == "OPTION":
+            expected[day].append(amount)
+        else:
+            stocks[day] += amount
+    for day, amount in stocks.items():
+        if amount:
+            expected[day].append(amount)
+    net = Decimal(0)
+    seen = set()
+    start_day = start.astimezone(US_TIME).date().isoformat()
+    for row in records:
+        if row.get("currency") != "USD":
+            continue
+        key = str(row.get("cashflow_id", ""))
+        if not key:
+            return {"verified": False, "reason": "富途流水缺少唯一编号，暂不能确认现金流完整性"}
+        if key in seen:
+            continue
+        seen.add(key)
+        day = str(row.get("clearing_date", ""))[:10]
+        if day == start_day and start.astimezone(US_TIME).time() != datetime.min.time():
+            return {"verified": False, "reason": "期初当天存在流水，但接口只提供日期，无法确认日内现金余额"}
+        try:
+            amount = Decimal(str(row.get("cashflow_amount")))
+        except InvalidOperation:
+            return {"verified": False, "reason": "富途流水金额无效"}
+        if not amount.is_finite():
+            return {"verified": False, "reason": "富途流水金额无效"}
+        net += amount
+        kind = str(row.get("cashflow_type", ""))
+        remark = str(row.get("cashflow_remark", ""))
+        if re.search(r"dividend|分红|分紅|股息|派息", kind + " " + remark, re.I):
+            continue
+        # OpenD labels trade settlements as Other; require a matching execution amount.
+        candidates = expected[day]
+        match = next((index for index, value in enumerate(candidates) if abs(value - amount) <= Decimal("0.01")), None)
+        if kind not in {"其他", "其它", "Other", "Others"} or remark or match is None:
+            return {"verified": False, "reason": f"富途 {day} 存在入出金或尚未匹配的美元流水，需补现金流节点净值"}
+        candidates.pop(match)
+    if any(expected.values()):
+        return {"verified": False, "reason": "富途部分成交尚未匹配资金流水，暂不能确认现金流完整性"}
+    return {"verified": True, "net_cash_change": str(net), "external_flow_count": 0,
+        "reason": "逐日美元流水已与股票、期权成交及分红核对；区间无外部现金流"}
+
+
+def get_futu_history(context, acc_id, trd_env, market, start, positions, cache_path, include_cashflows=False):
     from futu import RET_OK
 
     today = datetime.now(timezone.utc).date()
@@ -163,7 +251,8 @@ def get_futu_history(context, acc_id, trd_env, market, start, positions, cache_p
         temporary = cache_path.with_suffix(".tmp")
         temporary.write_text(json.dumps(cache, ensure_ascii=False, default=str), encoding="utf-8")
         temporary.replace(cache_path)
-        return opening, period_fills, dividends, complete, warnings
+        result = (opening, period_fills, dividends, complete, warnings)
+        return (*result, audit_futu_cashflows(records, period_fills, start)) if include_cashflows else result
 
 
 def get_webull_dividends(start, end, import_path):
