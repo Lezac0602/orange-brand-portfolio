@@ -29,7 +29,12 @@ jobs:
           cp index.html index_orange_brand.html portfolio-sync.js _site/
       - uses: actions/upload-pages-artifact@v5
         with:
+          name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
           path: _site
+      - name: Allow artifact metadata to propagate
+        run: sleep 5
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
