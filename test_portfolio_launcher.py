@@ -6,6 +6,17 @@ import portfolio_launcher as launcher
 
 
 class LauncherTests(unittest.TestCase):
+    def test_period_is_carried_from_public_site_to_local_calculation(self):
+        with patch.object(launcher, "launch") as launch:
+            launcher.main(["invest-portfolio://sync?period=3m"])
+            launch.assert_called_once_with(period="3m")
+        with patch.object(launcher, "service_ready", return_value=True), patch.object(launcher.webbrowser, "open") as open_page:
+            launcher.launch(period="3m")
+            open_page.assert_called_once_with(launcher.LOCAL_URL + "&period=3m")
+        for url in ("invest-portfolio://sync?period=2y", "invest-portfolio://sync?period=3m&command=other", "invest-portfolio://sync?period=3m&period=all"):
+            with self.assertRaises(ValueError):
+                launcher.main([url])
+
     def test_existing_service_is_reused(self):
         with patch.object(launcher, "service_ready", return_value=True), \
                 patch.object(launcher.subprocess, "Popen") as start, \

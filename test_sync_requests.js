@@ -205,11 +205,11 @@ async function main() {
         ? response({ futu_source: 'snapshot', futu_sync_state: 'awaiting_futu' }, 202)
         : response({ rows: [{ symbol: 'MERGED' }], brokers: ['Webull', 'Futu'] });
     });
-    const pending = context.fetchSynchronizedPortfolio('/api/portfolio/analytics');
+    const pending = context.fetchSynchronizedPortfolio('/api/portfolio/analytics?period=3m');
     await new Promise(setImmediate);
     expire(5000);
     const result = await pending;
-    assert.deepEqual(calls, ['/api/portfolio/analytics', '/api/portfolio/analytics']);
+    assert.deepEqual(calls, ['/api/portfolio/analytics?period=3m', '/api/portfolio/analytics?period=3m']);
     assert.equal(result.rows[0].symbol, 'MERGED', 'after Futu login the merged analytics must be recalculated');
   }
   console.log('sync request recovery checks passed');

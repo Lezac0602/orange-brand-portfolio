@@ -18,8 +18,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from portfolio_analytics import calculate_portfolio_analytics, merge_portfolio_analytics, number, order_time
-from broker_history import get_futu_history, get_webull_dividends, import_webull_dividends
+from portfolio_analytics import analytics_window, calculate_portfolio_analytics, merge_portfolio_analytics, number, opening_positions_at, order_time, value_period_analytics
+from broker_history import get_futu_history, get_opening_prices, get_webull_dividends, import_webull_dividends
 
 from webull.core.request import ApiRequest
 from webull.core.client import ApiClient
@@ -42,6 +42,7 @@ COST_BASELINE = ROOT / ".webull-cost-basis.json"
 FUTU_CACHE = ROOT / ".futu-positions.json"
 FUTU_HISTORY = ROOT / ".futu-history.json"
 WEBULL_DIVIDENDS = ROOT / ".webull-dividends.json"
+OPENING_PRICES = ROOT / ".opening-prices.json"
 WEBULL_VERIFICATION_MESSAGE = "请打开手机 Webull App 完成 API 授权验证；本页会自动检查，验证通过后继续同步。"
 
 
@@ -444,7 +445,7 @@ def get_order_groups(trade, account_id, start_date, end_date):
     return groups
 
 
-def get_webull_analytics(baseline):
+def get_webull_analytics(baseline, start=None):
     live = get_webull_positions()
     if live.get("sync_state") == "awaiting_webull":
         return live
@@ -456,6 +457,7 @@ def get_webull_analytics(baseline):
     account = accounts[0]
 
     snapshot_at = datetime.fromisoformat(baseline["snapshot_at"]).astimezone(timezone.utc)
+    start = start or snapshot_at
     groups = get_order_groups(
         get_trade_client(),
         account["account"].get("account_id") or account["account"].get("accountId"),
@@ -476,16 +478,19 @@ def get_webull_analytics(baseline):
                     and re.fullmatch(r"[A-Z][A-Z0-9.-]*", str(order.get("symbol", "")).upper())):
                 fills.append(order)
 
-    dividends, complete, warnings = get_webull_dividends(
-        snapshot_at, datetime.now(timezone.utc), WEBULL_DIVIDENDS)
+    opening = [row for row in baseline.get("positions", []) if row.get("currency", "USD") == "USD"]
+    if start > snapshot_at:
+        opening = opening_positions_at(opening, fills, start)
+    fills = [row for row in fills if order_time(row) >= start]
+    dividends, complete, warnings = get_webull_dividends(start, datetime.now(timezone.utc), WEBULL_DIVIDENDS)
     result = calculate_portfolio_analytics(
-        [row for row in baseline.get("positions", []) if row.get("currency", "USD") == "USD"],
+        opening,
         [row for row in live.get("positions", []) if row.get("currency", "USD") == "USD"], fills,
         live.get("webull_cash_usd", "0"), dividends, complete,
     )
     result.update({
         "as_of": datetime.now(timezone.utc).isoformat(),
-        "period_start": snapshot_at.isoformat(),
+        "period_start": start.isoformat(),
         "filled_orders": len(fills),
         "fees_included": False,
         "broker": "Webull",
@@ -504,21 +509,33 @@ def get_futu_analytics(start):
         return {"futu_sync_state": "awaiting_futu", "futu_source": "snapshot", "futu_warning": str(error)}
 
 
-def get_portfolio_analytics():
+def get_portfolio_analytics(period="all"):
     baseline = ensure_cost_baseline()
-    start = datetime.fromisoformat(baseline["snapshot_at"]).astimezone(timezone.utc)
+    history_start = datetime.fromisoformat(baseline["snapshot_at"]).astimezone(timezone.utc)
+    window = analytics_window(period, datetime.now(timezone.utc), history_start)
+    start = datetime.fromisoformat(window["period_start"])
     with ThreadPoolExecutor(max_workers=2) as executor:
-        webull_job = executor.submit(get_webull_analytics, baseline)
+        webull_job = executor.submit(get_webull_analytics, baseline, start)
         futu_job = executor.submit(get_futu_analytics, start)
         webull, futu = webull_job.result(), futu_job.result()
     if webull.get("sync_state") == "awaiting_webull" or isinstance(futu, dict):
         return {**webull, **(futu if isinstance(futu, dict) else {"futu_sync_state": "ready", "futu_source": "live"})}
     sources = [webull, *futu]
+    symbols = {row["symbol"] for item in sources for row in item["rows"] if number(row["opening_quantity"])}
+    price_warnings = []
+    try:
+        prices = get_opening_prices(symbols, start, get_futu_setting("FUTU_HOST", "host", "127.0.0.1"),
+            int(get_futu_setting("FUTU_PORT", "port", "11111")), OPENING_PRICES) if symbols else {}
+    except Exception:
+        prices = {}
+    if symbols - prices.keys():
+        price_warnings.append("缺少期初历史价格：" + "、".join(sorted(symbols - prices.keys())) + "；对应区间总盈亏待补齐")
+    sources = [value_period_analytics(item, prices) for item in sources]
     result = merge_portfolio_analytics(sources)
-    result.update({"period_start": start.isoformat(), "as_of": datetime.now(timezone.utc).isoformat(),
+    result.update({**window, "as_of": datetime.now(timezone.utc).isoformat(),
         "filled_orders": sum(item["filled_orders"] for item in sources), "fees_included": False,
         "known_dividends": str(sum((number(item["total_dividends"]) for item in sources), Decimal(0))),
-        "brokers": ["Webull", "Futu"], "warnings": list(dict.fromkeys(warning for item in sources for warning in item.get("warnings", [])))})
+        "brokers": ["Webull", "Futu"], "warnings": price_warnings + list(dict.fromkeys(warning for item in sources for warning in item.get("warnings", [])))})
     return result
 
 
@@ -680,6 +697,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        query = parse_qs(urlsplit(self.path).query)
         self.path = urlsplit(self.path).path
         if self.path == "/health":
             return self._send_json({"service": "invest-portfolio", "version": 3})
@@ -705,8 +723,17 @@ class Handler(SimpleHTTPRequestHandler):
             return
 
         try:
-            body = routes[self.path]()
+            if self.path in {"/api/portfolio/analytics", "/api/webull/analytics"}:
+                periods = query.get("period", ["all"])
+                if len(periods) != 1:
+                    raise ValueError("请选择一个统计区间")
+                body = routes[self.path](period=periods[0])
+            else:
+                body = routes[self.path]()
             status = 202 if body.get("sync_state") == "awaiting_webull" or body.get("futu_sync_state") == "awaiting_futu" else 200
+        except ValueError as error:
+            body = {"error": str(error)}
+            status = 400
         except Exception as error:
             body = {"error": str(error)}
             status = 500

@@ -26,10 +26,11 @@ let webullSyncPromise;
 const isGitHubPages = location.hostname.endsWith('.github.io');
 const localPortfolioProtocol = 'invest-portfolio://sync';
 
-function openLocalPortfolio(status) {
+function openLocalPortfolio(status, period) {
   if (!isGitHubPages) return false;
   if (status) status.textContent = '正在从 GitHub Pages 启动本机同步；浏览器若询问是否打开外部程序，请选择允许。首次使用请在 Invest 文件夹双击“设置一键同步.cmd”。';
-  window.open(localPortfolioProtocol, '_self');
+  const suffix = ['3m', '6m', '1y', 'all'].includes(period) ? `?period=${period}` : '';
+  window.open(localPortfolioProtocol + suffix, '_self');
   return true;
 }
 
@@ -366,7 +367,7 @@ async function fetchSynchronizedPortfolio(path, onProgress, timeoutMs = 60000) {
     if (onProgress) onProgress(portfolioSyncStatus(data), data);
     if (Date.now() >= deadline) throw new Error(`${portfolioSyncStatus(data)}；等待验证已超时，请完成验证后重新同步。`);
     await new Promise((resolve) => setTimeout(resolve, 5000));
-    if (path.endsWith('/analytics')) {
+    if (path.split('?')[0].endsWith('/analytics')) {
       data = await fetchPortfolioJson(path, timeoutMs);
       continue;
     }
@@ -426,6 +427,7 @@ function ensurePortfolioAnalyticsSection() {
     .analytics-import { margin:12px 0; color:var(--muted); }
     .analytics-import label { display:inline-block; margin:8px 12px 8px 0; }
     .analytics-import input { max-width:100%; }
+    .analytics-actions select { margin-left:8px; padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:#171b2b; color:inherit; font:inherit; }
   `;
   document.head.appendChild(style);
 
@@ -436,7 +438,7 @@ function ensurePortfolioAnalyticsSection() {
     <div class="section-head">
       <div>
         <h2 class="section-title">Webull + 富途 合并盈亏统计</h2>
-        <p class="section-note">统计两家券商的美股正股及 ETF，同一股票合并展示，含已清仓股票。持仓成本按股数加权；历史成本为期初成本加后续买入的加权均价。总盈亏 = 持仓盈亏 + 已实现交易盈亏 + 已到账净分红；分红比例 = 区间内税后净分红 ÷ 期初成本与后续买入金额之和，非年化股息率。资金占比含两家券商美元现金；交易手续费暂未计入，不含港股及期权。</p>
+        <p class="section-note">统计两家券商的美股正股及 ETF，同一股票合并展示，含区间内已清仓股票。区间总盈亏 = 当前持仓盈亏 + 区间已实现交易盈亏 + 区间净分红 − 期初持仓浮盈亏。期初价格取开始日前最近交易日收盘价；当前持仓盈亏仍按买入成本显示。分红比例及简单收益率均以期初成本加区间买入金额为分母，非年化收益率。总资金占比含美元现金；交易手续费暂未计入，不含港股及期权。</p>
       </div>
       <div class="section-badge">实时 API</div>
     </div>
@@ -450,6 +452,9 @@ function ensurePortfolioAnalyticsSection() {
       <button class="btn" type="button" id="importDividendsButton">导入并重新计算</button>
     </details>
     <div class="analytics-actions">
+      <div><label for="portfolioAnalyticsPeriod">统计区间</label><select id="portfolioAnalyticsPeriod">
+        <option value="3m">3个月</option><option value="6m">6个月</option><option value="1y">一年</option><option value="all" selected>全部</option>
+      </select></div>
       <button class="btn" type="button" id="refreshPortfolioButton">实时更新持仓地图</button>
       <button class="btn btn-primary" type="button" id="calculatePortfolioButton">计算盈亏统计</button>
       <span class="analytics-status" id="portfolioAnalyticsStatus" role="status"></span>
@@ -459,12 +464,14 @@ function ensurePortfolioAnalyticsSection() {
       <table class="analytics-table">
         <thead><tr>
           <th>股票</th><th>总资金占比</th><th>股数</th><th>持仓成本</th><th>历史成本</th>
-          <th>最新股价</th><th>持仓盈亏</th><th>已实现交易盈亏</th><th>已到账净分红 / 比例</th><th>含分红总盈亏</th>
+          <th>最新股价</th><th>当前持仓盈亏</th><th>区间已实现交易盈亏</th><th>区间净分红 / 比例</th><th>区间总盈亏（含分红）</th>
         </tr></thead>
         <tbody></tbody><tfoot></tfoot>
       </table>
     </div>`;
   main.appendChild(section);
+  const requestedPeriod = new URLSearchParams(location.search).get('period');
+  if (['3m', '6m', '1y', 'all'].includes(requestedPeriod)) document.getElementById('portfolioAnalyticsPeriod').value = requestedPeriod;
   return section;
 }
 
@@ -504,7 +511,7 @@ function renderPortfolioAnalytics(data) {
   body.innerHTML = data.rows.map((row) => `
     <tr>
       <td>${escapeHtml(row.symbol)}${row.reconciled ? '' : ' <span class="analytics-warning" title="股数或成本未完全对账，交易盈亏待核对">*</span>'}
-        <details><summary>${escapeHtml([...new Set((row.brokers || []).map((item) => item.broker))].join(' · '))}</summary>${(row.brokers || []).map((item) => `<p>${escapeHtml(item.broker)} · ${shareText(item.quantity)} 股<br>持仓盈亏 ${pnlText(item.unrealized_pnl)}<br>已实现交易盈亏 ${pnlText(item.realized_pnl)}<br>净分红 ${pnlWithPercent(item.dividends, item.dividend_pct)}</p>`).join('')}</details></td>
+        <details><summary>${escapeHtml([...new Set((row.brokers || []).map((item) => item.broker))].join(' · '))}</summary>${(row.brokers || []).map((item) => `<p>${escapeHtml(item.broker)} · ${shareText(item.quantity)} 股<br>持仓盈亏 ${pnlText(item.unrealized_pnl)}<br>期初浮盈亏 ${pnlText(item.opening_unrealized_pnl)}<br>区间已实现交易盈亏 ${pnlText(item.realized_pnl)}<br>净分红 ${pnlWithPercent(item.dividends, item.dividend_pct)}</p>`).join('')}</details></td>
       <td>${Number(row.fund_weight_pct).toFixed(2)}%<small>${money(row.market_value)}</small></td>
       <td>${shareText(row.quantity)}</td>
       <td>${row.position_cost == null ? '—' : money(row.position_cost)}</td>
@@ -525,7 +532,7 @@ function renderPortfolioAnalytics(data) {
   wrapper.hidden = false;
   const startInput = document.getElementById('dividendPeriodStart');
   const endInput = document.getElementById('dividendPeriodEnd');
-  if (startInput && !startInput.value) startInput.value = data.period_start.slice(0, 10);
+  if (startInput && !startInput.value) startInput.value = (data.history_start || data.period_start).slice(0, 10);
   if (endInput && !endInput.value) endInput.value = data.as_of.slice(0, 10);
 }
 
@@ -570,24 +577,37 @@ const calculateButton = document.getElementById('calculatePortfolioButton');
 if (calculateButton) {
   calculateButton.addEventListener('click', async () => {
     const status = document.getElementById('portfolioAnalyticsStatus');
-    if (openLocalPortfolio(status)) return;
+    const periodControl = document.getElementById('portfolioAnalyticsPeriod');
+    const period = periodControl?.value || 'all';
+    if (openLocalPortfolio(status, period)) return;
     calculateButton.disabled = true;
+    if (periodControl) periodControl.disabled = true;
     if (status) status.textContent = '正在读取 Webull、富途的持仓、成交和分红流水；首次读取富途分红可能需要几分钟，再次计算会使用已核对的历史缓存…';
     try {
-      const data = await fetchSynchronizedPortfolio('/api/portfolio/analytics', (message) => {
+      const data = await fetchSynchronizedPortfolio(`/api/portfolio/analytics?period=${encodeURIComponent(period)}`, (message) => {
         if (status) status.textContent = message;
       }, 300000);
       renderPortfolioAnalytics(data);
       const start = new Date(data.period_start).toLocaleDateString('zh-CN', { timeZone: 'America/New_York' });
       const warnings = data.rows.filter((row) => !row.reconciled).map((row) => row.symbol);
-      if (status) status.textContent = `Webull + 富途美股；自 ${start}（美东时间）起，截至 ${new Date(data.as_of).toLocaleString('zh-CN')}，共 ${data.filled_orders} 笔成交${warnings.length ? `；${warnings.join('、')} 未完全对账` : ''}。${(data.warnings || []).join('；')}`;
+      const coverage = data.coverage_limited ? '所选区间早于可用历史，以下仅统计实际覆盖部分。' : '';
+      if (status) status.textContent = `统计区间：${data.period_label || '全部'}；${coverage}实际自 ${start}（美东时间）起，截至 ${new Date(data.as_of).toLocaleString('zh-CN')}，共 ${data.filled_orders} 笔成交${warnings.length ? `；${warnings.join('、')} 未完全对账` : ''}。${(data.warnings || []).join('；')}`;
     } catch (error) {
       if (status) status.textContent = `计算失败：${error.message}`;
     } finally {
       calculateButton.disabled = false;
+      if (periodControl) periodControl.disabled = false;
     }
   });
 }
+
+document.getElementById('portfolioAnalyticsPeriod')?.addEventListener('change', () => {
+  const table = document.getElementById('portfolioAnalyticsTable');
+  const summary = document.getElementById('portfolioReturnSummary');
+  if (table) table.hidden = true;
+  if (summary) summary.hidden = true;
+  calculateButton?.click();
+});
 
 document.getElementById('importDividendsButton')?.addEventListener('click', async () => {
   const status = document.getElementById('portfolioAnalyticsStatus');
@@ -618,5 +638,6 @@ rebuildPortfolioIndexes();
 refreshPortfolioViews();
 
 if (syncButton && (location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
-  runPortfolioSync(syncButton, document.getElementById('webullStatus'));
+  const initialSync = runPortfolioSync(syncButton, document.getElementById('webullStatus'));
+  if (new URLSearchParams(location.search).has('period')) initialSync.finally(() => calculateButton?.click());
 }

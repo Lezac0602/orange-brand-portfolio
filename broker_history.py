@@ -14,7 +14,40 @@ from portfolio_analytics import combine_positions, number, order_time, replay_fi
 
 HISTORY_LOCK = threading.Lock()
 IMPORT_LOCK = threading.Lock()
+PRICE_LOCK = threading.Lock()
 US_TIME = ZoneInfo("America/New_York")
+
+
+def get_opening_prices(symbols, start, host, port, path):
+    from futu import AuType, KLType, OpenQuoteContext, RET_OK
+
+    day = start.astimezone(US_TIME).date()
+    prices = {}
+    with PRICE_LOCK:
+        cache = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        saved = cache.setdefault(day.isoformat(), {})
+        missing = sorted(set(symbols) - saved.keys())
+        if missing:
+            context = OpenQuoteContext(host=host, port=port)
+            try:
+                for index, symbol in enumerate(missing):
+                    if index:
+                        time.sleep(0.55)
+                    ret, data, _ = context.request_history_kline("US." + symbol,
+                        start=(day - timedelta(days=14)).isoformat(), end=(day - timedelta(days=1)).isoformat(),
+                        ktype=KLType.K_DAY, autype=AuType.NONE, max_count=20)
+                    if ret != RET_OK:
+                        continue
+                    bars = [row for row in data.to_dict("records") if (day - timedelta(days=14)).isoformat() <= str(row.get("time_key", ""))[:10] < day.isoformat() and number(row.get("close")) > 0]
+                    if bars:
+                        saved[symbol] = str(number(max(bars, key=lambda row: row["time_key"])["close"]))
+                temporary = path.with_suffix(".tmp")
+                temporary.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+                temporary.replace(path)
+            finally:
+                context.close()
+        prices.update({symbol: saved[symbol] for symbol in symbols if symbol in saved})
+    return prices
 
 
 def us_stock(code):

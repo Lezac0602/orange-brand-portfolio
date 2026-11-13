@@ -6,6 +6,7 @@ import tempfile
 import time
 import webbrowser
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 
 ROOT = Path(__file__).resolve().parent
@@ -43,7 +44,7 @@ def service_ready():
         connection.close()
 
 
-def launch():
+def launch(period=None):
     if not service_ready():
         log_path = Path(tempfile.gettempdir()) / "invest-portfolio-launcher.log"
         with log_path.open("ab") as log:
@@ -57,7 +58,7 @@ def launch():
             if process.poll() is not None or time.monotonic() >= deadline:
                 raise RuntimeError(f"同步服务启动失败，可能有旧服务占用 8000 端口。详细记录：{log_path}")
             time.sleep(0.2)
-    webbrowser.open(LOCAL_URL)
+    webbrowser.open(LOCAL_URL + (f"&period={period}" if period else ""))
 
 
 def main(arguments):
@@ -65,6 +66,15 @@ def main(arguments):
         install_protocol()
     elif not arguments or arguments in ([f"{PROTOCOL}://sync"], [f"{PROTOCOL}://sync/"]):
         launch()
+    elif len(arguments) == 1:
+        url = urlsplit(arguments[0])
+        query = parse_qs(url.query, keep_blank_values=True)
+        if (url.scheme == PROTOCOL and url.netloc == "sync" and url.path in {"", "/"}
+                and not url.fragment and set(query) == {"period"} and len(query["period"]) == 1
+                and query["period"][0] in {"3m", "6m", "1y", "all"}):
+            launch(period=query["period"][0])
+        else:
+            raise ValueError("不支持的启动请求，请从持仓地图网页点击同步。")
     else:
         raise ValueError("不支持的启动请求，请从持仓地图网页点击同步。")
 

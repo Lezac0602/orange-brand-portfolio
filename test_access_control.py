@@ -62,6 +62,18 @@ with patch("server.get_portfolio_analytics", return_value={"rows": [], "brokers"
     assert response.status == 200
     assert json.loads(response.read())["brokers"] == ["Webull", "Futu"]
 
+with patch("server.get_portfolio_analytics", return_value={"rows": [], "period": "3m"}) as analytics:
+    connection.request("GET", "/api/portfolio/analytics?period=3m", headers={"Cookie": cookie})
+    response = connection.getresponse()
+    assert response.status == 200 and json.loads(response.read())["period"] == "3m"
+    analytics.assert_called_once_with(period="3m")
+
+with patch("server.get_portfolio_analytics", side_effect=ValueError("统计区间无效")):
+    connection.request("GET", "/api/portfolio/analytics?period=invalid", headers={"Cookie": cookie})
+    response = connection.getresponse()
+    assert response.status == 400
+    response.read()
+
 with patch("server.import_webull_dividends", return_value={"imported": 2}) as importer:
     payload = json.dumps({"csv": "date,symbol,amount,currency\n", "period_start": "2026-07-19", "as_of": "2026-11-13"})
     connection.request("POST", "/api/portfolio/dividends", payload, {"Content-Type": "application/json", "Cookie": cookie})

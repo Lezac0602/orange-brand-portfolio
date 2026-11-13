@@ -1,6 +1,33 @@
 from collections import defaultdict
+from calendar import monthrange
 from datetime import datetime, timezone
 from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+
+PERIODS = {"3m": (3, "3个月"), "6m": (6, "6个月"), "1y": (12, "一年"), "all": (None, "全部")}
+
+
+def analytics_window(period, now, history_start):
+    if period not in PERIODS:
+        raise ValueError("统计区间请选择：3个月、6个月、一年或全部")
+    months, label = PERIODS[period]
+    requested = None
+    if months is not None:
+        day = now.astimezone(ZoneInfo("Asia/Hong_Kong")).date()
+        year, month = divmod(day.year * 12 + day.month - 1 - months, 12)
+        month += 1
+        requested = datetime(year, month, min(day.day, monthrange(year, month)[1]), tzinfo=ZoneInfo("America/New_York")).astimezone(timezone.utc)
+    return {"period": period, "period_label": label,
+        "requested_period_start": requested.isoformat() if requested else None,
+        "period_start": max(history_start, requested).isoformat() if requested else history_start.isoformat(),
+        "history_start": history_start.isoformat(), "coverage_limited": bool(requested and requested < history_start)}
+
+
+def opening_positions_at(positions, fills, start):
+    _, book, _ = replay_fills(positions, [row for row in fills if order_time(row) < start])
+    return [{"symbol": symbol, "quantity": str(row["quantity"]), "cost_price": str(row["cost"] / row["quantity"])}
+        for symbol, row in book.items() if row["quantity"]]
 
 
 def number(value):
@@ -117,6 +144,7 @@ def calculate_portfolio_analytics(opening_positions, current_positions, fills, t
         dividend = number(dividends.get(symbol)) if dividends_complete else None
         pnl = unrealized + realized + dividend if realized is not None and dividend is not None else None
         rows.append({"symbol": symbol, "quantity": str(qty), "market_value": str(number(live.get("market_value"))),
+            "opening_quantity": str(number(initial.get("quantity"))), "opening_cost_value": str(number(initial.get("cost_value"))),
             "position_value": str(qty * position_cost), "historical_quantity": str(historical_qty),
             "position_cost": str(position_cost) if qty else None,
             "historical_cost": str(invested / historical_qty) if historical_qty else None,
@@ -133,6 +161,23 @@ def calculate_portfolio_analytics(opening_positions, current_positions, fills, t
         result["total_dividends"] = result["total_dividend_pct"] = None
         result["total_pnl"] = result["return_methods"]["simple"]["rate_pct"] = result["return_methods"]["simple"]["pnl"] = None
     return result
+
+
+def value_period_analytics(result, prices):
+    rows = result["rows"]
+    for row in rows:
+        qty = number(row["opening_quantity"])
+        price = prices.get(row["symbol"])
+        opening_pnl = qty * number(price) - number(row["opening_cost_value"]) if price is not None else (None if qty else Decimal(0))
+        row["opening_unrealized_pnl"] = str(opening_pnl) if opening_pnl is not None else None
+        pnl = number(row["total_pnl"]) - opening_pnl if row["total_pnl"] is not None and opening_pnl is not None else None
+        row["total_pnl"] = str(pnl) if pnl is not None else None
+        row["total_pnl_pct"] = str(pnl / number(row["invested_value"]) * 100) if pnl is not None and number(row["invested_value"]) else None
+    recalculated = summarize(rows, result["total_cash"])
+    if result["total_dividends"] is None:
+        recalculated["total_dividends"] = recalculated["total_dividend_pct"] = None
+        recalculated["total_pnl"] = recalculated["return_methods"]["simple"]["rate_pct"] = recalculated["return_methods"]["simple"]["pnl"] = None
+    return {**result, **recalculated}
 
 
 def merge_portfolio_analytics(results):
