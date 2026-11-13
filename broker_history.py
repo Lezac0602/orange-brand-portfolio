@@ -1,0 +1,174 @@
+import csv
+import io
+import json
+import re
+import threading
+import time
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
+
+from portfolio_analytics import combine_positions, number, order_time, replay_fills
+
+
+HISTORY_LOCK = threading.Lock()
+IMPORT_LOCK = threading.Lock()
+US_TIME = ZoneInfo("America/New_York")
+
+
+def us_stock(code):
+    return str(code).startswith("US.") and not re.search(r"\d{6}[CP]\d+$", str(code))
+
+
+def futu_fills(records):
+    fills = []
+    seen = set()
+    for row in records:
+        key = str(row["deal_id"])
+        if key in seen or not us_stock(row["code"]) or row.get("status", "OK") != "OK" or row["trd_side"] not in {"BUY", "SELL"}:
+            continue
+        seen.add(key)
+        filled_at = datetime.fromisoformat(row["create_time"]).replace(tzinfo=US_TIME).astimezone(timezone.utc)
+        fills.append({"symbol": row["code"][3:], "side": row["trd_side"],
+            "filled_quantity": str(row["qty"]), "filled_price": str(row["price"]),
+            "filled_time_at": filled_at.isoformat()})
+    return fills
+
+
+def futu_dividends(records, symbols, today):
+    amounts = defaultdict(lambda: Decimal(0))
+    warnings = []
+    seen = set()
+    for row in records:
+        if row.get("currency") != "USD" or str(row.get("settlement_date", ""))[:10] > today.isoformat():
+            continue
+        text = str(row.get("cashflow_remark", ""))
+        kind = str(row.get("cashflow_type", ""))
+        if not re.search(r"dividend|分红|分紅|股息|派息", text + " " + kind, re.I):
+            continue
+        key = str(row.get("cashflow_id"))
+        if key in seen:
+            continue
+        seen.add(key)
+        matches = re.findall(r"\(([A-Z][A-Z0-9.-]*)\)", text)
+        if not matches:
+            matches = [symbol for symbol in symbols if re.search(r"(?<![A-Z0-9.])" + re.escape(symbol) + r"(?![A-Z0-9.])", text)]
+        if len(set(matches)) != 1:
+            warnings.append("富途有分红流水无法识别股票，需核对账单")
+            continue
+        amounts[matches[0]] += number(row["cashflow_amount"])
+    return dict(amounts), not warnings, list(dict.fromkeys(warnings))
+
+
+def get_futu_history(context, acc_id, trd_env, market, start, positions, cache_path):
+    from futu import RET_OK
+
+    today = datetime.now(timezone.utc).date()
+    start_day = start.astimezone(US_TIME).date()
+    with HISTORY_LOCK:
+        cache = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
+        account = cache.setdefault(str(acc_id), {})
+        fills = []
+        day = start_day
+        while day <= today:
+            end = min(day + timedelta(days=359), today)
+            ret, data = context.history_deal_list_query(start=day.isoformat(), end=end.isoformat(),
+                trd_env=trd_env, acc_id=acc_id, deal_market=market)
+            if ret != RET_OK:
+                raise RuntimeError(f"富途历史成交查询失败：{data}")
+            fills.extend(futu_fills(data.to_dict("records")))
+            day = end + timedelta(days=1)
+        period_fills = [row for row in fills if order_time(row) >= start]
+        prefix = [row for row in fills if order_time(row) < start]
+        saved = account.get("baseline", {})
+        if saved.get("start") == start.isoformat():
+            opening = saved["positions"]
+        else:
+            end = start_day - timedelta(days=1)
+            while True:
+                begin = max(date(2000, 1, 1), end - timedelta(days=359))
+                ret, data = context.history_deal_list_query(start=begin.isoformat(), end=end.isoformat(),
+                    trd_env=trd_env, acc_id=acc_id, deal_market=market)
+                if ret != RET_OK:
+                    raise RuntimeError(f"富途期初成本查询失败：{data}")
+                prefix = futu_fills(data.to_dict("records")) + prefix
+                _, book, stats = replay_fills([], prefix + period_fills)
+                live = combine_positions(positions)
+                matched = (not any(row["unmatched_sell"] for row in stats.values()) and all(
+                    abs(book.get(symbol, {}).get("quantity", Decimal(0)) - number(live.get(symbol, {}).get("quantity"))) <= Decimal("0.00001")
+                    for symbol in set(book) | set(live)))
+                if matched or begin == date(2000, 1, 1):
+                    break
+                end = begin - timedelta(days=1)
+                time.sleep(3.1)
+            if not matched:
+                raise RuntimeError("富途历史成交无法完整还原期初持仓，请核对转仓、拆股及历史账单")
+            _, book, _ = replay_fills([], prefix)
+            opening = [{"symbol": symbol, "quantity": str(row["quantity"]),
+                "cost_price": str(row["cost"] / row["quantity"])} for symbol, row in book.items() if row["quantity"]]
+            if matched:
+                account["baseline"] = {"start": start.isoformat(), "positions": opening}
+        days = account.setdefault("cash_days", {})
+        day = start_day
+        last_call = 0
+        while day <= today:
+            key = day.isoformat()
+            cached = days.get(key)
+            refresh_after = 300 if day >= today - timedelta(days=3) else 7 * 86400
+            if cached is None or time.time() - cached["fetched_at"] > refresh_after:
+                # OpenD permits 20 cash-flow queries per 30 seconds per account.
+                time.sleep(max(0, 1.55 - (time.monotonic() - last_call)))
+                ret, data = context.get_acc_cash_flow(clearing_date=key, trd_env=trd_env, acc_id=acc_id)
+                last_call = time.monotonic()
+                if ret != RET_OK:
+                    raise RuntimeError(f"富途 {key} 分红流水查询失败：{data}")
+                days[key] = {"fetched_at": time.time(), "records": data.to_dict("records")}
+                # Save each completed day so interrupted first-time syncs can resume.
+                temporary = cache_path.with_suffix(".tmp")
+                temporary.write_text(json.dumps(cache, ensure_ascii=False, default=str), encoding="utf-8")
+                temporary.replace(cache_path)
+            day += timedelta(days=1)
+        records = [row for key, item in days.items() if start_day.isoformat() <= key <= today.isoformat() for row in item["records"]]
+        symbols = {row["symbol"] for row in opening + positions + period_fills}
+        dividends, complete, warnings = futu_dividends(records, symbols, today)
+        return opening, period_fills, dividends, complete, warnings
+
+
+def get_webull_dividends(start, end, import_path):
+    if import_path.exists():
+        saved = json.loads(import_path.read_text(encoding="utf-8"))
+        amounts = defaultdict(lambda: Decimal(0))
+        for row in saved["records"]:
+            if start.date().isoformat() <= row["date"] <= end.date().isoformat():
+                amounts[row["symbol"]] += number(row["amount"])
+        complete = saved["period_start"] <= start.date().isoformat() and saved["as_of"] >= end.date().isoformat()
+        return dict(amounts), complete, [f"Webull 分红来自导入账单，覆盖至 {saved['as_of']}" + ("；请补齐统计区间账单" if not complete else "")]
+    # The HK cash-activity endpoint returned 404; import actual payouts, never estimate them.
+    return {}, False, ["Webull 香港分红流水接口暂不可用，请导入该统计区间的美元净分红账单；分红及含分红总盈亏待补齐"]
+
+
+def import_webull_dividends(text, start_day, end_day, path):
+    records = []
+    reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
+    if not {"date", "symbol", "amount", "currency"}.issubset(reader.fieldnames or []):
+        raise ValueError("CSV 表头必须含 date,symbol,amount,currency；amount 为美元税后净分红，税费可另列负数行")
+    start_day, end_day = date.fromisoformat(start_day), date.fromisoformat(end_day)
+    if start_day > end_day or end_day > datetime.now(timezone.utc).date():
+        raise ValueError("账单覆盖日期无效")
+    for index, row in enumerate(reader, 2):
+        try:
+            paid = date.fromisoformat(row["date"].strip())
+            symbol = row["symbol"].strip().upper().removeprefix("US.")
+            amount = Decimal(row["amount"].strip().replace(",", "").replace("$", ""))
+            if not amount.is_finite() or not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}", symbol) or row["currency"].strip().upper() != "USD" or not start_day <= paid <= end_day:
+                raise ValueError()
+        except (ValueError, InvalidOperation, AttributeError):
+            raise ValueError(f"CSV 第 {index} 行无效：请检查日期、股票代码、净分红金额和 USD 币种") from None
+        records.append({"date": paid.isoformat(), "symbol": symbol, "amount": str(amount)})
+    payload = {"period_start": start_day.isoformat(), "as_of": end_day.isoformat(), "records": records}
+    with IMPORT_LOCK:
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(path)
+    return {"imported": len(records), "as_of": payload["as_of"]}

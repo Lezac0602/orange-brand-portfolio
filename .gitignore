@@ -5,6 +5,10 @@
 .webull-cost-basis.json
 .futu.ini
 .futu-positions.json
+.futu-history.json
+.futu-history.tmp
+.webull-dividends.json
+.webull-dividends.tmp
 __pycache__/
 conf/
 webull_trade_sdk.log*

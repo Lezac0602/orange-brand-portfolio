@@ -29,6 +29,11 @@ assert response.status == 401
 assert "application/json" in response.getheader("Content-Type", "")
 assert "登录" in json.loads(response.read())["error"]
 
+connection.request("POST", "/api/portfolio/dividends", "{}", {"Content-Type": "application/json"})
+response = connection.getresponse()
+assert response.status == 401
+response.read()
+
 connection.request("POST", "/login", "password=test-password", {"Content-Type": "application/x-www-form-urlencoded"})
 response = connection.getresponse()
 cookie = response.getheader("Set-Cookie")
@@ -50,6 +55,25 @@ with patch("server.get_futu_positions", return_value={"futu_source": "snapshot",
     response = connection.getresponse()
     assert response.status == 202
     assert json.loads(response.read())["futu_sync_state"] == "awaiting_futu"
+
+with patch("server.get_portfolio_analytics", return_value={"rows": [], "brokers": ["Webull", "Futu"]}):
+    connection.request("GET", "/api/portfolio/analytics", headers={"Cookie": cookie})
+    response = connection.getresponse()
+    assert response.status == 200
+    assert json.loads(response.read())["brokers"] == ["Webull", "Futu"]
+
+with patch("server.import_webull_dividends", return_value={"imported": 2}) as importer:
+    payload = json.dumps({"csv": "date,symbol,amount,currency\n", "period_start": "2026-07-19", "as_of": "2026-11-13"})
+    connection.request("POST", "/api/portfolio/dividends", payload, {"Content-Type": "application/json", "Cookie": cookie})
+    response = connection.getresponse()
+    assert response.status == 200
+    assert json.loads(response.read())["imported"] == 2
+    importer.assert_called_once()
+
+connection.request("POST", "/api/portfolio/dividends", "{}", {"Content-Type": "application/json", "Cookie": cookie})
+response = connection.getresponse()
+assert response.status == 400
+response.read()
 
 server.shutdown()
 print("access control check passed")

@@ -197,6 +197,21 @@ async function main() {
     await context.runPortfolioSync({ disabled: false }, status);
     assert.equal(status.textContent, warning, 'cached data must show why live sync failed');
   }
+  {
+    const calls = [];
+    const { context, expire } = setup(async (path) => {
+      calls.push(path);
+      return calls.length === 1
+        ? response({ futu_source: 'snapshot', futu_sync_state: 'awaiting_futu' }, 202)
+        : response({ rows: [{ symbol: 'MERGED' }], brokers: ['Webull', 'Futu'] });
+    });
+    const pending = context.fetchSynchronizedPortfolio('/api/portfolio/analytics');
+    await new Promise(setImmediate);
+    expire(5000);
+    const result = await pending;
+    assert.deepEqual(calls, ['/api/portfolio/analytics', '/api/portfolio/analytics']);
+    assert.equal(result.rows[0].symbol, 'MERGED', 'after Futu login the merged analytics must be recalculated');
+  }
   console.log('sync request recovery checks passed');
 }
 

@@ -10,7 +10,6 @@ import sys
 import threading
 import time
 import webbrowser
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -19,6 +18,10 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from portfolio_analytics import calculate_portfolio_analytics, merge_portfolio_analytics, number, order_time
+from broker_history import get_futu_history, get_webull_dividends, import_webull_dividends
+
+from webull.core.request import ApiRequest
 from webull.core.client import ApiClient
 from webull.core.exception.exceptions import ClientException, ServerException
 from webull.core.http.initializer.token.token_manager import TokenManager
@@ -37,6 +40,8 @@ futu_opend_lock = threading.Lock()
 POSITIONS_CACHE = ROOT / ".webull-positions.json"
 COST_BASELINE = ROOT / ".webull-cost-basis.json"
 FUTU_CACHE = ROOT / ".futu-positions.json"
+FUTU_HISTORY = ROOT / ".futu-history.json"
+WEBULL_DIVIDENDS = ROOT / ".webull-dividends.json"
 WEBULL_VERIFICATION_MESSAGE = "请打开手机 Webull App 完成 API 授权验证；本页会自动检查，验证通过后继续同步。"
 
 
@@ -183,7 +188,7 @@ def start_futu_opend(host):
     return True
 
 
-def get_futu_portfolio_live():
+def get_futu_portfolio_live(analytics_start=None):
     try:
         from futu import (
             Currency,
@@ -242,6 +247,7 @@ def get_futu_portfolio_live():
         merged = {}
         cash_usd = Decimal("0")
         account_ids = []
+        analytics = []
         for _, account in accounts.iterrows():
             acc_id = int(account["acc_id"])
             account_ids.append(acc_id)
@@ -256,12 +262,13 @@ def get_futu_portfolio_live():
             if ret != RET_OK:
                 raise RuntimeError(f"Futu position query failed: {positions}")
 
+            account_positions = []
             for _, row in positions.iterrows():
                 quantity = number(row.get("qty"))
                 if quantity <= 0:
                     continue
                 symbol = normalize_futu_symbol(row.get("code"))
-                cost_price = number(row.get("cost_price"))
+                cost_price = number(row.get("average_cost") if row.get("average_cost") is not None else row.get("cost_price"))
                 last_price = number(row.get("nominal_price"))
                 market_value = number(row.get("market_val"))
                 item = merged.setdefault(symbol, {
@@ -275,7 +282,11 @@ def get_futu_portfolio_live():
                 item["quantity"] += quantity
                 item["cost_value"] += quantity * cost_price
                 item["market_value"] += market_value if market_value else quantity * last_price
-                item["unrealized_profit_loss"] += number(row.get("pl_val"))
+                unrealized = number(row.get("unrealized_pl")) if row.get("unrealized_pl") is not None else market_value - quantity * cost_price
+                item["unrealized_profit_loss"] += unrealized
+                account_positions.append({"symbol": symbol, "quantity": str(quantity),
+                    "cost_price": str(cost_price), "last_price": str(last_price), "market_value": str(market_value),
+                    "unrealized_profit_loss": str(unrealized)})
 
             ret, account_info = context.accinfo_query(
                 trd_env=trd_env,
@@ -285,8 +296,14 @@ def get_futu_portfolio_live():
             )
             if ret != RET_OK:
                 raise RuntimeError(f"Futu asset query failed: {account_info}")
-            if not account_info.empty:
-                cash_usd += number(account_info.iloc[0].get("cash"))
+            cash = number(account_info.iloc[0].get("cash")) if not account_info.empty else Decimal(0)
+            cash_usd += cash
+            if analytics_start is not None:
+                opening, fills, dividends, complete, warnings = get_futu_history(
+                    context, acc_id, trd_env, market, analytics_start, account_positions, FUTU_HISTORY)
+                result = calculate_portfolio_analytics(opening, account_positions, fills, cash, dividends, complete)
+                result.update({"broker": "Futu", "filled_orders": len(fills), "warnings": warnings})
+                analytics.append(result)
 
         normalized = []
         for item in merged.values():
@@ -302,6 +319,8 @@ def get_futu_portfolio_live():
                 "unrealized_profit_loss": str(item["unrealized_profit_loss"]),
             })
         normalized.sort(key=lambda item: item["symbol"])
+        if analytics_start is not None:
+            return normalized, str(cash_usd), account_ids, analytics
         return normalized, str(cash_usd), account_ids
     finally:
         context.close()
@@ -356,14 +375,6 @@ def cash_balance_usd(balance):
     return Decimal("0")
 
 
-def number(value):
-    try:
-        result = Decimal(str(value or "0"))
-        return result if result.is_finite() else Decimal("0")
-    except Exception:
-        return Decimal("0")
-
-
 def ensure_cost_baseline():
     if not COST_BASELINE.exists():
         if not POSITIONS_CACHE.exists():
@@ -383,195 +394,66 @@ def ensure_cost_baseline():
     return json.loads(COST_BASELINE.read_text(encoding="utf-8"))
 
 
-def order_time(order):
-    value = order.get("filled_time_at") or order.get("place_time_at")
-    if not value:
-        return None
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
-
-
 def get_order_groups(trade, account_id, start_date, end_date):
     request_count = 0
 
-    def fetch_range(start, end):
+    def fetch_range(day, end):
         nonlocal request_count
-        if request_count:
-            time.sleep(1.05)
-        response = trade.order_v3.get_order_history(
-            account_id,
-            page_size=100,
-            start_date=start.isoformat(),
-            end_date=end.isoformat(),
-        )
-        request_count += 1
-        response.raise_for_status()
-        payload = response.json()
-        groups = payload if isinstance(payload, list) else next(
-            (value for value in payload.values() if isinstance(value, list)), []
-        ) if isinstance(payload, dict) else []
+        groups = []
+        cursor = None
+        seen = set()
+        while True:
+            if request_count:
+                time.sleep(1.05)
+            request = ApiRequest("/trading/orders/historical-orders/list", version="v3", method="GET", query_params={})
+            for key, value in {
+                "account_id": account_id,
+                "start_time": day.isoformat() + "T00:00:00.000Z",
+                "end_time": end.isoformat() + "T23:59:59.999Z",
+            }.items():
+                request.add_query_param(key, value)
+            if cursor:
+                request.add_query_param("pagination_key", cursor)
+            response = trade.account_v2.client.get_response(request)
+            request_count += 1
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                raise RuntimeError("Webull 历史成交响应格式异常，无法确认盈亏完整性")
+            page = payload["data"]
+            groups.extend(page)
+            cursor = payload.get("pagination_key")
+            if not cursor:
+                # HK can return 100 groups without a next-page token; split rather than truncate.
+                if len(page) >= 100:
+                    if day == end:
+                        raise RuntimeError(f"Webull {day} 订单达到接口上限且没有分页标记，盈亏需核对账单")
+                    middle = day + (end - day) // 2
+                    return fetch_range(day, middle) + fetch_range(middle + timedelta(days=1), end)
+                return groups
+            if cursor in seen:
+                raise RuntimeError("Webull 历史成交分页未继续，无法确认盈亏完整性")
+            seen.add(cursor)
 
-        # The HK endpoint currently ignores end_date, so keep only the requested range.
-        inside = []
-        for group in groups:
-            times = [order_time(order) for order in group.get("orders", [])]
-            group_date = next((value.date() for value in times if value), None)
-            if group_date and start <= group_date <= end:
-                inside.append(group)
-
-        if len(inside) < 100:
-            return inside
-        if start == end:
-            raise RuntimeError(f"{start} 当天成交超过 100 组，当前 SDK 无法完整分页")
-        middle = start + (end - start) // 2
-        return fetch_range(start, middle) + fetch_range(middle + timedelta(days=1), end)
-
-    return fetch_range(start_date, end_date)
-
-
-def calculate_portfolio_analytics(opening_positions, current_positions, fills, total_cash=Decimal("0")):
-    opening = {
-        item["symbol"].upper(): {
-            "quantity": number(item.get("quantity")),
-            "average": number(item.get("cost_price")),
-        }
-        for item in opening_positions
-        if item.get("symbol")
-    }
-    book = {
-        symbol: {
-            "quantity": item["quantity"],
-            "cost": item["quantity"] * item["average"],
-        }
-        for symbol, item in opening.items()
-    }
-    stats = defaultdict(lambda: {
-        "buy_quantity": Decimal("0"),
-        "buy_cost": Decimal("0"),
-        "sell_quantity": Decimal("0"),
-        "realized": Decimal("0"),
-        "unmatched_sell": Decimal("0"),
-    })
-
-    for order in sorted(fills, key=lambda item: order_time(item) or datetime.min.replace(tzinfo=timezone.utc)):
-        symbol = str(order.get("symbol", "")).upper()
-        side = str(order.get("side", "")).upper()
-        quantity = number(order.get("filled_quantity"))
-        price = number(order.get("filled_price"))
-        if not symbol or quantity <= 0:
-            continue
-
-        position = book.setdefault(symbol, {"quantity": Decimal("0"), "cost": Decimal("0")})
-        item = stats[symbol]
-        if side == "BUY":
-            position["quantity"] += quantity
-            position["cost"] += quantity * price
-            item["buy_quantity"] += quantity
-            item["buy_cost"] += quantity * price
-        elif side == "SELL":
-            item["sell_quantity"] += quantity
-            matched = min(quantity, max(position["quantity"], Decimal("0")))
-            if matched:
-                average = position["cost"] / position["quantity"]
-                item["realized"] += matched * (price - average)
-                position["cost"] -= matched * average
-                position["quantity"] -= matched
-            item["unmatched_sell"] += quantity - matched
-
-    current = {
-        item["symbol"].upper(): item
-        for item in current_positions
-        if item.get("symbol")
-    }
-    total_market_value = sum(
-        (number(item.get("quantity")) * number(item.get("last_price")) for item in current.values()),
-        Decimal("0"),
-    )
-    total_funds = total_market_value + number(total_cash)
-    rows = []
-    for symbol in set(opening) | set(stats) | set(current):
-        live = current.get(symbol, {})
-        quantity = number(live.get("quantity"))
-        position_cost = number(live.get("cost_price"))
-        last_price = number(live.get("last_price"))
-        unrealized = number(live.get("unrealized_profit_loss"))
-        item = stats[symbol]
-        initial = opening.get(symbol, {"quantity": Decimal("0"), "average": Decimal("0")})
-        historical_quantity = initial["quantity"] + item["buy_quantity"]
-        historical_value = initial["quantity"] * initial["average"] + item["buy_cost"]
-        historical_cost = historical_value / historical_quantity if historical_quantity else Decimal("0")
-        market_value = quantity * last_price
-        position_value = quantity * position_cost
-        total_pnl = unrealized + item["realized"]
-        calculated = book.get(symbol, {"quantity": Decimal("0"), "cost": Decimal("0")})
-        calculated_cost = (
-            calculated["cost"] / calculated["quantity"] if calculated["quantity"] else Decimal("0")
-        )
-        reconciled = (
-            abs(calculated["quantity"] - quantity) <= Decimal("0.00001")
-            and (not quantity or abs(calculated_cost - position_cost) <= Decimal("0.03"))
-            and not item["unmatched_sell"]
-        )
-        rows.append({
-            "symbol": symbol,
-            "weight_pct": str(market_value / total_market_value * 100 if total_market_value else 0),
-            "fund_weight_pct": str(market_value / total_funds * 100 if total_funds else 0),
-            "market_value": str(market_value),
-            "quantity": str(quantity),
-            "position_cost": str(position_cost) if quantity else None,
-            "historical_cost": str(historical_cost) if historical_quantity else None,
-            "last_price": str(last_price) if quantity else None,
-            "unrealized_pnl": str(unrealized),
-            "unrealized_pnl_pct": str(unrealized / position_value * 100) if position_value else None,
-            "realized_pnl": str(item["realized"]),
-            "total_pnl": str(total_pnl),
-            "total_pnl_pct": str(total_pnl / historical_value * 100) if historical_value else None,
-            "invested_value": str(historical_value),
-            "reconciled": reconciled,
-        })
-
-    rows.sort(key=lambda item: (-number(item["weight_pct"]), item["symbol"]))
-    total_unrealized = sum((number(item["unrealized_pnl"]) for item in rows), Decimal("0"))
-    total_realized = sum((number(item["realized_pnl"]) for item in rows), Decimal("0"))
-    total_pnl = total_unrealized + total_realized
-    total_invested = sum((number(item["invested_value"]) for item in rows), Decimal("0"))
-    return {
-        "total_market_value": str(total_market_value),
-        "total_funds": str(total_funds),
-        "invested_fund_weight_pct": str(total_market_value / total_funds * 100 if total_funds else 0),
-        "total_unrealized_pnl": str(total_unrealized),
-        "total_realized_pnl": str(total_realized),
-        "total_pnl": str(total_pnl),
-        "return_methods": {
-            "simple": {
-                "rate_pct": str(total_pnl / total_invested * 100) if total_invested else None,
-                "pnl": str(total_pnl),
-            },
-            "money_weighted": {
-                "rate_pct": None,
-                "reason": "Webull API 未提供入金/出金时间序列",
-            },
-            "time_weighted": {
-                "rate_pct": None,
-                "reason": "Webull API 未提供现金流节点的历史账户净值",
-            },
-        },
-        "rows": rows,
-    }
+    groups = []
+    day = start_date
+    while day <= end_date:
+        end = min(day + timedelta(days=29), end_date)
+        groups.extend(fetch_range(day, end))
+        day = end + timedelta(days=1)
+    return groups
 
 
-def get_portfolio_analytics():
-    baseline = ensure_cost_baseline()
+def get_webull_analytics(baseline):
     live = get_webull_positions()
     if live.get("sync_state") == "awaiting_webull":
         return live
     if live.get("warning"):
         raise RuntimeError(live["warning"])
-    account = next(
-        (item for item in live["accounts"] if "FUTURES" not in item["account"].get("account_class", "")),
-        None,
-    )
-    if not account:
-        raise RuntimeError("没有找到 Webull 股票账户")
+    accounts = [item for item in live["accounts"] if "FUTURES" not in item["account"].get("account_class", "")]
+    if len(accounts) != 1:
+        raise RuntimeError("当前历史成本快照只支持一个 Webull 股票账户，请核对账户范围")
+    account = accounts[0]
 
     snapshot_at = datetime.fromisoformat(baseline["snapshot_at"]).astimezone(timezone.utc)
     groups = get_order_groups(
@@ -589,19 +471,54 @@ def get_portfolio_analytics():
             if key in seen or not filled_at or filled_at < snapshot_at:
                 continue
             seen.add(key)
-            if number(order.get("filled_quantity")) > 0:
+            if (number(order.get("filled_quantity")) > 0 and order.get("instrument_type", "EQUITY") == "EQUITY"
+                    and order.get("currency", "USD") == "USD"
+                    and re.fullmatch(r"[A-Z][A-Z0-9.-]*", str(order.get("symbol", "")).upper())):
                 fills.append(order)
 
+    dividends, complete, warnings = get_webull_dividends(
+        snapshot_at, datetime.now(timezone.utc), WEBULL_DIVIDENDS)
     result = calculate_portfolio_analytics(
-        baseline.get("positions", []), live.get("positions", []), fills,
-        live.get("webull_cash_usd", "0"),
+        [row for row in baseline.get("positions", []) if row.get("currency", "USD") == "USD"],
+        [row for row in live.get("positions", []) if row.get("currency", "USD") == "USD"], fills,
+        live.get("webull_cash_usd", "0"), dividends, complete,
     )
     result.update({
         "as_of": datetime.now(timezone.utc).isoformat(),
         "period_start": snapshot_at.isoformat(),
         "filled_orders": len(fills),
         "fees_included": False,
+        "broker": "Webull",
+        "warnings": warnings,
     })
+    return result
+
+
+def get_futu_analytics(start):
+    if get_futu_setting("FUTU_MARKET", "market", "US").upper() != "US" or get_futu_setting("FUTU_CURRENCY", "currency", "USD").upper() != "USD":
+        raise RuntimeError("合并盈亏目前仅统计美股，请将富途市场和币种设为 US / USD")
+    try:
+        _, _, _, results = get_futu_portfolio_live(start)
+        return results
+    except FutuVerificationRequired as error:
+        return {"futu_sync_state": "awaiting_futu", "futu_source": "snapshot", "futu_warning": str(error)}
+
+
+def get_portfolio_analytics():
+    baseline = ensure_cost_baseline()
+    start = datetime.fromisoformat(baseline["snapshot_at"]).astimezone(timezone.utc)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        webull_job = executor.submit(get_webull_analytics, baseline)
+        futu_job = executor.submit(get_futu_analytics, start)
+        webull, futu = webull_job.result(), futu_job.result()
+    if webull.get("sync_state") == "awaiting_webull" or isinstance(futu, dict):
+        return {**webull, **(futu if isinstance(futu, dict) else {"futu_sync_state": "ready", "futu_source": "live"})}
+    sources = [webull, *futu]
+    result = merge_portfolio_analytics(sources)
+    result.update({"period_start": start.isoformat(), "as_of": datetime.now(timezone.utc).isoformat(),
+        "filled_orders": sum(item["filled_orders"] for item in sources), "fees_included": False,
+        "known_dividends": str(sum((number(item["total_dividends"]) for item in sources), Decimal(0))),
+        "brokers": ["Webull", "Futu"], "warnings": list(dict.fromkeys(warning for item in sources for warning in item.get("warnings", [])))})
     return result
 
 
@@ -726,6 +643,20 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_POST(self):
+        if urlsplit(self.path).path == "/api/portfolio/dividends":
+            if not self._is_authenticated():
+                return self._send_json({"error": "网页登录已失效，请刷新页面重新登录。"}, 401)
+            if not self.headers.get("Content-Type", "").startswith("application/json"):
+                return self._send_json({"error": "请选择 CSV 账单文件"}, 400)
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 1024 * 1024:
+                    raise ValueError("账单文件请控制在 1 MB 以内")
+                data = json.loads(self.rfile.read(length))
+                result = import_webull_dividends(data["csv"], data["period_start"], data["as_of"], WEBULL_DIVIDENDS)
+                return self._send_json(result)
+            except (ValueError, KeyError, TypeError) as error:
+                return self._send_json({"error": str(error)}, 400)
         if urlsplit(self.path).path != "/login":
             self.send_error(404)
             return
@@ -767,6 +698,7 @@ class Handler(SimpleHTTPRequestHandler):
             "/api/webull/positions": get_webull_positions,
             "/api/futu/positions": get_futu_positions,
             "/api/webull/analytics": get_portfolio_analytics,
+            "/api/portfolio/analytics": get_portfolio_analytics,
         }
         if self.path not in routes:
             self.send_error(404)
