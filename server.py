@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from portfolio_analytics import analytics_window, calculate_portfolio_analytics, combine_positions, futu_instrument, instrument_fields, merge_portfolio_analytics, number, opening_positions_at, option_contract, order_time, replay_fills, value_period_analytics
-from broker_history import get_futu_history, get_opening_prices, get_split_events, get_webull_dividends, import_webull_dividends
+from broker_history import get_futu_history, get_opening_prices, get_split_events, get_webull_cashflow_audit, get_webull_dividends, get_webull_stock_events, import_webull_dividends
 
 from webull.core.request import ApiRequest
 from webull.core.client import ApiClient
@@ -42,6 +42,9 @@ COST_BASELINE = ROOT / ".webull-cost-basis.json"
 FUTU_CACHE = ROOT / ".futu-positions.json"
 FUTU_HISTORY = ROOT / ".futu-history.json"
 WEBULL_DIVIDENDS = ROOT / ".webull-dividends.json"
+WEBULL_STOCK_EVENTS = ROOT / ".webull-stock-events.json"
+WEBULL_CASH_LEDGER = ROOT / ".webull-cash-ledger.json"
+WEBULL_EXTERNAL_FLOWS = ROOT / ".webull-external-cashflows.json"
 OPENING_PRICES = ROOT / ".opening-prices.json"
 CORPORATE_ACTIONS = ROOT / ".corporate-actions.json"
 WEBULL_VERIFICATION_MESSAGE = "请打开手机 Webull App 完成 API 授权验证；本页会自动检查，验证通过后继续同步。"
@@ -498,12 +501,16 @@ def get_webull_analytics(baseline, start=None):
 
     opening = [row for row in baseline.get("positions", []) if row.get("currency", "USD") == "USD"]
     current = [row for row in live.get("positions", []) if row.get("currency", "USD") == "USD"]
+    gifts = get_webull_stock_events(snapshot_at, datetime.now(timezone.utc), WEBULL_STOCK_EVENTS)
+    fills.extend(gifts)
     _, book, _ = replay_fills(opening, fills)
     positions = combine_positions(current)
     mismatched = {symbol for symbol in set(book) | set(positions)
         if (book.get(symbol, {}).get("instrument_type") != "OPTION"
             and abs(number(book.get(symbol, {}).get("quantity")) - number(positions.get(symbol, {}).get("quantity"))) > Decimal("0.00001"))}
     action_warnings = []
+    if gifts:
+        action_warnings.append("已计入月结单核实的零成本赠股，未增加买入资金：" + "、".join(sorted({row["symbol"] for row in gifts})))
     if mismatched:
         try:
             actions = get_split_events(mismatched, snapshot_at, datetime.now(timezone.utc),
@@ -525,10 +532,11 @@ def get_webull_analytics(baseline, start=None):
     result.update({
         "as_of": datetime.now(timezone.utc).isoformat(),
         "period_start": start.isoformat(),
-        "filled_orders": sum(row.get("side") != "SPLIT" for row in fills),
+        "filled_orders": sum(row.get("side") not in {"SPLIT", "GIFT"} for row in fills),
         "fees_included": False,
         "broker": "Webull",
         "warnings": warnings + action_warnings,
+        "cashflow_audit": get_webull_cashflow_audit(start, datetime.now(timezone.utc), WEBULL_CASH_LEDGER, WEBULL_EXTERNAL_FLOWS),
     })
     return result
 
@@ -564,10 +572,9 @@ def get_portfolio_analytics(period="all"):
         prices = {}
     if symbols - prices.keys():
         price_warnings.append("缺少期初历史价格：" + "、".join(sorted(symbols - prices.keys())) + "；对应区间总盈亏待补齐")
-    sources = [value_period_analytics(item, prices) for item in sources]
+    as_of = datetime.now(timezone.utc).isoformat()
+    sources = [value_period_analytics({**item, "period_start": start.isoformat(), "as_of": as_of}, prices) for item in sources]
     result = merge_portfolio_analytics(sources)
-    for method in ("money_weighted", "time_weighted"):
-        result["return_methods"][method]["reason"] = "Webull 入出金数据尚未补齐，两家合并收益率暂不可用"
     result.update({**window, "as_of": datetime.now(timezone.utc).isoformat(),
         "filled_orders": sum(item["filled_orders"] for item in sources), "fees_included": False,
         "known_dividends": str(sum((number(item["total_dividends"]) for item in sources), Decimal(0))),

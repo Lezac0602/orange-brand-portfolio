@@ -1,12 +1,13 @@
 import tempfile
+import json
 import unittest
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from broker_history import audit_futu_cashflows, get_split_events
-from portfolio_analytics import calculate_portfolio_analytics, merge_portfolio_analytics, opening_positions_at, value_period_analytics
+from broker_history import audit_futu_cashflows, get_split_events, get_webull_cashflow_audit, get_webull_stock_events
+from portfolio_analytics import aggregate_return_methods, calculate_portfolio_analytics, merge_portfolio_analytics, money_weighted_return, opening_positions_at, value_period_analytics
 
 
 def trade(side, quantity, price, day=1):
@@ -15,6 +16,92 @@ def trade(side, quantity, price, day=1):
 
 
 class ReturnMethodTests(unittest.TestCase):
+    def test_money_weighted_return_uses_cashflow_timing_and_is_not_annualized(self):
+        start, end = datetime(2026, 8, 1, tzinfo=timezone.utc), datetime(2026, 8, 31, tzinfo=timezone.utc)
+        flows = [{"time": "2026-08-16T00:00:00+00:00", "amount": "100"}]
+        self.assertAlmostEqual(float(money_weighted_return(100, 231, flows, start, end)), 21)
+        self.assertAlmostEqual(float(money_weighted_return(100, 200, flows, start, end)), 0)
+        self.assertAlmostEqual(float(money_weighted_return(100, 171, flows, start, end)), -19)
+        self.assertAlmostEqual(float(money_weighted_return(100, 110, [], start, end)), 10)
+        self.assertIsNone(money_weighted_return(0, 110, [], start, end))
+        self.assertIsNone(money_weighted_return(100, 231, flows))
+        self.assertIsNone(money_weighted_return(100, 231, [{**flows[0], "amount": "-100"}], start, end))
+
+    def test_combined_money_weighted_return_is_recalculated_from_assets_and_flows(self):
+        common = {"period_start": "2026-08-01T00:00:00+00:00", "as_of": "2026-08-31T00:00:00+00:00"}
+        first = {**common, "opening_funds": "100", "total_funds": "231",
+            "external_flows": [{"time": "2026-08-16T00:00:00+00:00", "amount": "100"}],
+            "return_methods": {"money_weighted": {"rate_pct": "21", "reason": "audited"},
+                "time_weighted": {"rate_pct": None, "reason": "missing flow-time NAV"}}}
+        second = {**common, "opening_funds": "100", "total_funds": "121", "external_flows": [],
+            "return_methods": {key: {"rate_pct": "21", "reason": "no flows"} for key in ("money_weighted", "time_weighted")}}
+        methods = aggregate_return_methods([first, second])
+        self.assertAlmostEqual(float(methods["money_weighted"]["rate_pct"]), 21)
+        self.assertIsNone(methods["time_weighted"]["rate_pct"])
+        self.assertEqual(aggregate_return_methods([first])["money_weighted"]["rate_pct"], "21")
+
+    def test_webull_opening_cash_comes_from_reconciled_statement_and_stale_flows_are_rejected(self):
+        start, end = datetime(2026, 8, 13, tzinfo=timezone.utc), datetime(2026, 8, 31, tzinfo=timezone.utc)
+        flows = {"coverage_start": "2026-08-01", "as_of": "2026-08-31",
+            "external_flows": [{"time": "2026-08-15T00:00:00+00:00", "amount": "100", "currency": "USD", "kind": "DEPOSIT", "status": "COMPLETED"}],
+            **{key: [] for key in ("withdrawals", "currency_exchanges", "fund_transfers", "security_transfers_in", "security_transfers_out")}}
+        month = {"start": "2026-08-01T00:00:00+00:00", "end": "2026-09-01T00:00:00+00:00",
+            "opening_cash": "100", "closing_cash": "190", "entries": [
+                {"time": "2026-08-10T00:00:00+00:00", "amount": "-10"},
+                {"time": "2026-08-15T00:00:00+00:00", "amount": "100"}]}
+        with tempfile.TemporaryDirectory() as directory:
+            ledger, external = Path(directory) / "ledger.json", Path(directory) / "flows.json"
+            external.write_text(json.dumps(flows), encoding="utf-8")
+            self.assertFalse(get_webull_cashflow_audit(start, end, ledger, external)["verified"])
+            ledger.write_text(json.dumps({"source": "monthly_statement", "months": [month]}), encoding="utf-8")
+            audit = get_webull_cashflow_audit(start, end, ledger, external)
+            self.assertTrue(audit["verified"])
+            self.assertEqual(Decimal(audit["opening_cash"]), 90)
+            self.assertEqual(audit["external_flow_count"], 1)
+            self.assertFalse(get_webull_cashflow_audit(start, datetime(2026, 9, 1, tzinfo=timezone.utc), ledger, external)["verified"])
+            ledger.write_text(json.dumps({"source": "monthly_statement", "months": [{**month, "closing_cash": "191"}]}), encoding="utf-8")
+            self.assertFalse(get_webull_cashflow_audit(start, end, ledger, external)["verified"])
+
+    def test_external_deposits_enable_money_return_without_inventing_time_return(self):
+        result = calculate_portfolio_analytics([{"symbol": "TEST", "quantity": 1, "cost_price": 100}],
+            [{"symbol": "TEST", "quantity": 1, "cost_price": 100, "last_price": 131}], [], 100)
+        result.update(period_start="2026-08-01T00:00:00+00:00", as_of="2026-08-31T00:00:00+00:00",
+            cashflow_audit={"verified": True, "opening_cash": "0", "external_flow_count": 1,
+                "external_flows": [{"time": "2026-08-16T00:00:00+00:00", "amount": "100"}], "reason": "audited"})
+        valued = value_period_analytics(result, {"TEST": 100})
+        self.assertAlmostEqual(float(valued["return_methods"]["money_weighted"]["rate_pct"]), 21)
+        self.assertIsNone(valued["return_methods"]["time_weighted"]["rate_pct"])
+
+    def test_gift_shares_reconcile_without_creating_cash_investment(self):
+        gift = {**trade("GIFT", ".25", 0, 2), "instrument_type": "EQUITY"}
+        fills = [gift, trade("BUY", ".75", 100, 3), trade("SELL", 1, 120, 4)]
+        result = calculate_portfolio_analytics([{"symbol": "TEST", "quantity": 1, "cost_price": 100}],
+            [{"symbol": "TEST", "quantity": 1, "cost_price": "87.5", "last_price": 130}], fills)
+        self.assertTrue(result["rows"][0]["reconciled"])
+        self.assertEqual(Decimal(result["invested_value"]), 175)
+        self.assertEqual(Decimal(result["total_realized_pnl"]), Decimal("32.5"))
+        self.assertEqual(Decimal(result["total_dividends"]), 0)
+        opening = opening_positions_at([{"symbol": "TEST", "quantity": 1, "cost_price": 100}], fills,
+            datetime(2026, 8, 4, tzinfo=timezone.utc))
+        self.assertEqual(Decimal(opening[0]["quantity"]), 2)
+        self.assertEqual(Decimal(opening[0]["cost_price"]), Decimal("87.5"))
+
+    def test_statement_gifts_validate_source_quantity_dates_and_duplicates(self):
+        row = {**trade("GIFT", ".25", 0, 2), "event_id": "statement-award", "source": "monthly_statement",
+            "currency": "USD", "instrument_type": "EQUITY"}
+        start, end = datetime(2026, 8, 1, tzinfo=timezone.utc), datetime(2026, 8, 4, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.json"
+            self.assertEqual(get_webull_stock_events(start, end, path), [])
+            path.write_text(json.dumps({"events": [row]}), encoding="utf-8")
+            self.assertEqual(get_webull_stock_events(start, end, path), [row])
+            self.assertEqual(get_webull_stock_events(end, end, path), [])
+            for events in ([row, row], [{**row, "filled_quantity": "NaN"}], [{**row, "source": "unverified"}],
+                    [{**row, "filled_price": "5"}], [{**row, "filled_time_at": "2026-08-02T14:00:00"}]):
+                path.write_text(json.dumps({"events": events}), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    get_webull_stock_events(start, end, path)
+
     def test_explicit_stock_short_and_buy_cover_include_realized_profit(self):
         result = calculate_portfolio_analytics([], [], [trade("SHORT", 1, "120.38"), trade("BUY", 1, "110.11", 2)])
         self.assertEqual(Decimal(result["total_realized_pnl"]), Decimal("10.27"))

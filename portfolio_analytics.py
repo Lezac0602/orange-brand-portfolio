@@ -3,6 +3,7 @@ from calendar import monthrange
 from datetime import datetime, timezone
 from decimal import Decimal
 import re
+import math
 from zoneinfo import ZoneInfo
 
 
@@ -118,6 +119,9 @@ def replay_fills(opening_positions, fills):
         side = str(order.get("side", "")).upper()
         qty, price = number(order.get("filled_quantity")), number(order.get("filled_price"))
         is_option = order.get("instrument_type") == "OPTION"
+        if side == "GIFT" and not is_option:
+            # Broker awards add shares without a cash purchase.
+            side, price = "BUY", Decimal(0)
         if symbol and side == "SPLIT" and not is_option and number(order.get("share_factor")) > 0:
             factor = number(order["share_factor"])
             if symbol in book:
@@ -241,6 +245,38 @@ def calculate_portfolio_analytics(opening_positions, current_positions, fills, t
     return result
 
 
+def money_weighted_return(opening, closing, flows, start=None, end=None):
+    opening, closing = float(number(opening)), float(number(closing))
+    if not math.isfinite(opening) or not math.isfinite(closing) or opening <= 0 or closing <= 0:
+        return None
+    if not flows:
+        return str((closing / opening - 1) * 100)
+    if start is None or end is None or start.utcoffset() is None or end.utcoffset() is None or end <= start:
+        return None
+    weighted = []
+    for row in flows:
+        try:
+            at, amount = datetime.fromisoformat(row["time"]), float(Decimal(str(row["amount"])))
+        except (ValueError, KeyError, TypeError, ArithmeticError):
+            return None
+        # shortcut: withdrawals need an IRR root audit before support is added.
+        if at.utcoffset() is None or not start <= at <= end or not math.isfinite(amount) or amount < 0:
+            return None
+        weighted.append((amount, (end - at).total_seconds() / (end - start).total_seconds()))
+    def terminal_value(log_growth):
+        return opening * math.exp(log_growth) + sum(amount * math.exp(log_growth * weight) for amount, weight in weighted)
+    low, high = -64.0, 64.0
+    if not terminal_value(low) <= closing <= terminal_value(high):
+        return None
+    for _ in range(100):
+        middle = (low + high) / 2
+        if terminal_value(middle) < closing:
+            low = middle
+        else:
+            high = middle
+    return str(math.expm1((low + high) / 2) * 100)
+
+
 def value_period_analytics(result, prices):
     rows = result["rows"]
     for row in rows:
@@ -259,21 +295,33 @@ def value_period_analytics(result, prices):
     audit = result.get("cashflow_audit")
     if audit is not None:
         reason = audit["reason"]
-        rate = None
-        if audit.get("verified") and audit.get("external_flow_count") == 0 and all(row["reconciled"] and row["total_pnl"] is not None for row in rows):
-            opening_cash = number(result["total_cash"]) - number(audit["net_cash_change"])
+        money_rate, time_rate = None, None
+        if audit.get("verified") and all(row["reconciled"] and row["total_pnl"] is not None for row in rows):
+            opening_cash = number(audit["opening_cash"]) if "opening_cash" in audit else number(result["total_cash"]) - number(audit["net_cash_change"])
             opening_market = sum((number(row["opening_quantity"]) * number(prices.get(row["symbol"])) * number(row.get("multiplier", 1)) for row in rows), Decimal(0))
             opening_funds = opening_cash + opening_market
             result["opening_funds"] = str(opening_funds)
             if opening_funds > 0 and number(result["total_funds"]) > 0:
-                rate = str((number(result["total_funds"]) / opening_funds - 1) * 100)
-                reason = "已核对逐日美元流水；区间无外部现金流，收益未年化"
+                flows = audit.get("external_flows", [])
+                if len(flows) == audit.get("external_flow_count"):
+                    result["external_flows"] = flows
+                    money_rate = money_weighted_return(opening_funds, result["total_funds"], flows,
+                        datetime.fromisoformat(result["period_start"]) if result.get("period_start") else None,
+                        datetime.fromisoformat(result["as_of"]) if result.get("as_of") else None)
+                time_rate = money_rate if audit.get("external_flow_count") == 0 else None
+                if money_rate is None:
+                    reason = "现金流时点不完整或无法确定唯一 IRR，暂不能计算资金加权收益率"
+                elif flows:
+                    reason += "；按现金流时间计算区间 IRR，未年化；含券商赠股收益"
+                else:
+                    reason += "；收益未年化"
             else:
                 reason = "期初或期末美元净资产非正，暂不能计算加权收益率"
         elif audit.get("verified"):
-            reason = "存在外部现金流，需补齐现金流时间及节点净值" if audit.get("external_flow_count") != 0 else "持仓、分红或期初价格未完整核对，暂不能计算加权收益率"
-        for method in ("money_weighted", "time_weighted"):
-            result["return_methods"][method] = {"rate_pct": rate, "reason": reason}
+            reason = "持仓、分红或期初价格未完整核对，暂不能计算加权收益率"
+        result["return_methods"]["money_weighted"] = {"rate_pct": money_rate, "reason": reason}
+        result["return_methods"]["time_weighted"] = {"rate_pct": time_rate,
+            "reason": "缺少每次外部现金流发生时的历史账户净值" if money_rate is not None and time_rate is None else reason}
     return result
 
 
@@ -289,6 +337,31 @@ def option_profit_summary(rows):
             if all(item[key] is not None for item in items) else None
             for key in ("realized_pnl", "unrealized_pnl", "total_pnl")}
     return {**totals.pop("combined"), "by_broker": totals, "contracts": len(options)}
+
+
+def aggregate_return_methods(accounts):
+    methods = {}
+    for method in ("money_weighted", "time_weighted"):
+        missing = [item["return_methods"][method]["reason"] for item in accounts if item["return_methods"][method]["rate_pct"] is None]
+        rate = None
+        reason = "；".join(dict.fromkeys(missing))
+        if not missing:
+            if len(accounts) == 1:
+                methods[method] = dict(accounts[0]["return_methods"][method])
+                continue
+            opening = sum((number(item["opening_funds"]) for item in accounts), Decimal(0))
+            closing = sum((number(item["total_funds"]) for item in accounts), Decimal(0))
+            flows = [flow for item in accounts for flow in item.get("external_flows", [])]
+            first = accounts[0]
+            if method == "money_weighted" or not flows:
+                rate = money_weighted_return(opening, closing, flows,
+                    datetime.fromisoformat(first["period_start"]) if first.get("period_start") else None,
+                    datetime.fromisoformat(first["as_of"]) if first.get("as_of") else None)
+                reason = "合并两家美元净资产及外部现金流，按现金流时间计算区间 IRR；未年化；含券商赠股收益" if flows else "区间无外部现金流，按合并美元净资产计算；未年化"
+            else:
+                reason = "合并时间加权收益率需两家在每次外部现金流发生时的历史净值"
+        methods[method] = {"rate_pct": rate, "reason": reason}
+    return methods
 
 
 def merge_portfolio_analytics(results):
@@ -319,15 +392,9 @@ def merge_portfolio_analytics(results):
         if source["total_pnl"] is None:
             result["total_pnl"] = result["return_methods"]["simple"]["rate_pct"] = result["return_methods"]["simple"]["pnl"] = None
     result["option_summary"] = option_profit_summary(rows)
+    result["return_methods"].update(aggregate_return_methods(results))
     result["broker_return_methods"] = {}
     for broker in {item.get("broker", "") for item in results}:
         accounts = [item for item in results if item.get("broker", "") == broker]
-        available = all(item["return_methods"][method]["rate_pct"] is not None for item in accounts for method in ("money_weighted", "time_weighted"))
-        rate = None
-        if available:
-            opening = sum((number(item["opening_funds"]) for item in accounts), Decimal(0))
-            closing = sum((number(item["total_funds"]) for item in accounts), Decimal(0))
-            rate = str((closing / opening - 1) * 100)
-        reason = accounts[0]["return_methods"]["money_weighted"]["reason"] if available else "；".join(dict.fromkeys(item["return_methods"]["money_weighted"]["reason"] for item in accounts if item["return_methods"]["money_weighted"]["rate_pct"] is None))
-        result["broker_return_methods"][broker] = {method: {"rate_pct": rate, "reason": reason} for method in ("money_weighted", "time_weighted")}
+        result["broker_return_methods"][broker] = aggregate_return_methods(accounts)
     return result

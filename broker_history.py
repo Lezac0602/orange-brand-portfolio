@@ -19,6 +19,72 @@ ACTION_LOCK = threading.Lock()
 US_TIME = ZoneInfo("America/New_York")
 
 
+def get_webull_stock_events(start, end, path):
+    if not path.exists():
+        return []
+    events = json.loads(path.read_text(encoding="utf-8"))["events"]
+    seen, result = set(), []
+    for row in events:
+        key, at = row.get("event_id"), order_time(row)
+        if (not key or key in seen or row.get("side") != "GIFT"
+                or row.get("source") != "monthly_statement"
+                or row.get("currency") != "USD" or row.get("instrument_type") != "EQUITY"
+                or not re.fullmatch(r"[A-Z][A-Z0-9.-]*", str(row.get("symbol", "")))
+                or number(row.get("filled_quantity")) <= 0
+                or row.get("filled_price") != "0" or at is None or at.utcoffset() is None):
+            raise ValueError("Webull 赠股记录不完整或重复，请核对月结单")
+        seen.add(key)
+        if start <= at <= end:
+            result.append(row)
+    return result
+
+
+def get_webull_cashflow_audit(start, end, ledger_path, flows_path):
+    unavailable = {"verified": False, "reason": "Webull 入出金记录及期初美元现金尚未完整核对"}
+    if not flows_path.exists():
+        return unavailable
+    try:
+        saved = json.loads(flows_path.read_text(encoding="utf-8"))
+        if (date.fromisoformat(saved["coverage_start"]) > start.astimezone(US_TIME).date()
+                or date.fromisoformat(saved["as_of"]) < end.astimezone(ZoneInfo("Asia/Hong_Kong")).date()
+                or any(saved[key] for key in ("withdrawals", "currency_exchanges", "fund_transfers", "security_transfers_in", "security_transfers_out"))):
+            return {"verified": False, "reason": "Webull 入出金记录需更新或存在待核对的转账"}
+        flows, seen = [], set()
+        for row in saved["external_flows"]:
+            at, amount = datetime.fromisoformat(row["time"]), Decimal(row["amount"])
+            key = (at, amount)
+            if (at.utcoffset() is None or not amount.is_finite() or amount <= 0 or key in seen
+                    or row["currency"] != "USD" or row["kind"] != "DEPOSIT" or row["status"] != "COMPLETED"):
+                raise ValueError("Invalid deposit")
+            seen.add(key)
+            if start <= at <= end:
+                flows.append({"time": at.isoformat(), "amount": str(amount)})
+        unavailable = {"verified": False, "reason": "Webull 入出金已核对，所选区间的期初美元现金仍需月结单核实"}
+        if not ledger_path.exists():
+            return unavailable
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+        if ledger["source"] != "monthly_statement":
+            raise ValueError("Unverified statement")
+        for month in ledger["months"]:
+            first, last = datetime.fromisoformat(month["start"]), datetime.fromisoformat(month["end"])
+            if first.utcoffset() is None or last.utcoffset() is None or last <= first:
+                raise ValueError("Invalid statement range")
+            if not first <= start < last:
+                continue
+            opening, closing = Decimal(month["opening_cash"]), Decimal(month["closing_cash"])
+            entries = [(datetime.fromisoformat(row["time"]), Decimal(row["amount"])) for row in month["entries"]]
+            if (not opening.is_finite() or not closing.is_finite()
+                    or any(at.utcoffset() is None or not first <= at < last or not amount.is_finite() for at, amount in entries)
+                    or abs(opening + sum((amount for _, amount in entries), Decimal(0)) - closing) > Decimal("0.005")):
+                raise ValueError("Statement cash does not reconcile")
+            opening += sum((amount for at, amount in entries if at < start), Decimal(0))
+            return {"verified": True, "opening_cash": str(opening), "external_flows": flows,
+                "external_flow_count": len(flows), "reason": f"Webull 月结单现金已对账；入出金核对至 {saved['as_of']}"}
+        return unavailable
+    except (ValueError, KeyError, TypeError, InvalidOperation):
+        return {"verified": False, "reason": "Webull 月结单现金或入出金记录未通过核对"}
+
+
 def get_split_events(symbols, start, end, host, port, path):
     from futu import OpenQuoteContext, RET_OK
 
