@@ -18,7 +18,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from portfolio_analytics import analytics_window, calculate_portfolio_analytics, merge_portfolio_analytics, number, opening_positions_at, order_time, value_period_analytics
+from portfolio_analytics import analytics_window, calculate_portfolio_analytics, futu_instrument, instrument_fields, merge_portfolio_analytics, number, opening_positions_at, option_contract, order_time, value_period_analytics
 from broker_history import get_futu_history, get_opening_prices, get_webull_dividends, import_webull_dividends
 
 from webull.core.request import ApiRequest
@@ -117,22 +117,34 @@ def get_trade_client():
         return trade_client
 
 
-def normalize_positions(accounts):
+def webull_option(row):
+    legs = row.get("legs", [])
+    if len(legs) != 1 or row.get("option_strategy", "SINGLE") != "SINGLE":
+        raise ValueError("Webull 多腿期权需要逐腿核对，暂不能完整计算")
+    leg = legs[0]
+    if leg.get("option_contract_deliverable") is not None and number(leg["option_contract_deliverable"]) != number(leg.get("option_contract_multiplier")):
+        raise ValueError("Webull 调整期权需要核对实际交割物，暂不能完整计算")
+    return option_contract(leg.get("symbol") or row.get("symbol"), leg.get("option_expire_date"),
+        leg.get("option_exercise_price", leg.get("strike_price")), leg.get("option_type"), leg.get("option_contract_multiplier"))
+
+
+def normalize_positions(accounts, include_options=False):
     positions = []
     for item in accounts:
         for position in item["positions"]:
-            if position.get("instrument_type", "EQUITY") != "EQUITY":
+            kind = position.get("instrument_type", "EQUITY")
+            if kind != "EQUITY" and not (include_options and kind == "OPTION"):
                 continue
+            metadata = webull_option(position) if kind == "OPTION" else {"symbol": position.get("symbol", "").upper(), "instrument_type": "EQUITY", "multiplier": "1"}
             quantity = Decimal(position.get("quantity", "0"))
             last_price = Decimal(position.get("last_price", "0"))
             positions.append({
-                "symbol": position.get("symbol", "").upper(),
+                **metadata,
                 "quantity": str(quantity),
                 "cost_price": position.get("cost_price", "0"),
                 "last_price": str(last_price),
-                "market_value": str(quantity * last_price),
+                "market_value": str(quantity * last_price * number(metadata["multiplier"])),
                 "currency": position.get("currency", ""),
-                "instrument_type": position.get("instrument_type", ""),
                 "unrealized_profit_loss": position.get("unrealized_profit_loss", "0"),
             })
     return positions
@@ -162,11 +174,6 @@ def get_futu_portfolio_snapshot():
 
 def get_futu_setting(environment_name, config_name, fallback=""):
     return os.environ.get(environment_name) or config.get("futu", config_name, fallback=fallback)
-
-
-def normalize_futu_symbol(code):
-    code = str(code or "").upper()
-    return code.split(".", 1)[1] if "." in code else code
 
 
 def get_futu_cached_portfolio():
@@ -266,14 +273,19 @@ def get_futu_portfolio_live(analytics_start=None):
             account_positions = []
             for _, row in positions.iterrows():
                 quantity = number(row.get("qty"))
-                if quantity <= 0:
+                if not quantity:
                     continue
-                symbol = normalize_futu_symbol(row.get("code"))
+                metadata = futu_instrument(row.get("code"))
+                symbol = metadata["symbol"]
+                multiplier = number(metadata["multiplier"])
+                if str(row.get("position_side", "")).upper() == "SHORT":
+                    quantity = -abs(quantity)
                 cost_price = number(row.get("average_cost") if row.get("average_cost") is not None else row.get("cost_price"))
                 last_price = number(row.get("nominal_price"))
-                market_value = number(row.get("market_val"))
+                market_value = number(row.get("market_val")) if row.get("market_val") is not None else quantity * last_price * multiplier
+                market_value = -abs(market_value) if quantity < 0 else abs(market_value)
                 item = merged.setdefault(symbol, {
-                    "symbol": symbol,
+                    **metadata,
                     "quantity": Decimal("0"),
                     "cost_value": Decimal("0"),
                     "market_value": Decimal("0"),
@@ -281,11 +293,11 @@ def get_futu_portfolio_live(analytics_start=None):
                     "currency": str(row.get("currency") or currency_name),
                 })
                 item["quantity"] += quantity
-                item["cost_value"] += quantity * cost_price
-                item["market_value"] += market_value if market_value else quantity * last_price
-                unrealized = number(row.get("unrealized_pl")) if row.get("unrealized_pl") is not None else market_value - quantity * cost_price
+                item["cost_value"] += quantity * cost_price * multiplier
+                item["market_value"] += market_value
+                unrealized = number(row.get("unrealized_pl")) if row.get("unrealized_pl") is not None else market_value - quantity * cost_price * multiplier
                 item["unrealized_profit_loss"] += unrealized
-                account_positions.append({"symbol": symbol, "quantity": str(quantity),
+                account_positions.append({**metadata, "quantity": str(quantity),
                     "cost_price": str(cost_price), "last_price": str(last_price), "market_value": str(market_value),
                     "unrealized_profit_loss": str(unrealized)})
 
@@ -311,10 +323,10 @@ def get_futu_portfolio_live(analytics_start=None):
             quantity = item["quantity"]
             market_value = item["market_value"]
             normalized.append({
-                "symbol": item["symbol"],
+                "symbol": item["symbol"], **instrument_fields(item),
                 "quantity": str(quantity),
-                "cost_price": str(item["cost_value"] / quantity if quantity else Decimal("0")),
-                "last_price": str(market_value / quantity if quantity else Decimal("0")),
+                "cost_price": str(item["cost_value"] / quantity / number(item["multiplier"]) if quantity else Decimal("0")),
+                "last_price": str(market_value / quantity / number(item["multiplier"]) if quantity else Decimal("0")),
                 "market_value": str(market_value),
                 "currency": item["currency"],
                 "unrealized_profit_loss": str(item["unrealized_profit_loss"]),
@@ -473,10 +485,10 @@ def get_webull_analytics(baseline, start=None):
             if key in seen or not filled_at or filled_at < snapshot_at:
                 continue
             seen.add(key)
-            if (number(order.get("filled_quantity")) > 0 and order.get("instrument_type", "EQUITY") == "EQUITY"
+            if (number(order.get("filled_quantity")) > 0 and order.get("instrument_type", "EQUITY") in {"EQUITY", "OPTION"}
                     and order.get("currency", "USD") == "USD"
                     and re.fullmatch(r"[A-Z][A-Z0-9.-]*", str(order.get("symbol", "")).upper())):
-                fills.append(order)
+                fills.append({**order, **webull_option(order)} if order.get("instrument_type") == "OPTION" else order)
 
     opening = [row for row in baseline.get("positions", []) if row.get("currency", "USD") == "USD"]
     if start > snapshot_at:
@@ -535,6 +547,8 @@ def get_portfolio_analytics(period="all"):
     result.update({**window, "as_of": datetime.now(timezone.utc).isoformat(),
         "filled_orders": sum(item["filled_orders"] for item in sources), "fees_included": False,
         "known_dividends": str(sum((number(item["total_dividends"]) for item in sources), Decimal(0))),
+        "broker_dividends": {broker: (str(sum(number(item["total_dividends"]) for item in sources if item["broker"] == broker))
+            if all(item["total_dividends"] is not None for item in sources if item["broker"] == broker) else None) for broker in ("Webull", "Futu")},
         "brokers": ["Webull", "Futu"], "warnings": price_warnings + list(dict.fromkeys(warning for item in sources for warning in item.get("warnings", [])))})
     return result
 
@@ -576,7 +590,7 @@ def get_webull_positions():
 
         data = {
             "accounts": result,
-            "positions": normalize_positions(result),
+            "positions": normalize_positions(result, include_options=True),
             "webull_cash_usd": str(sum(
                 (cash_balance_usd(item["balance"]) for item in result),
                 Decimal("0"),

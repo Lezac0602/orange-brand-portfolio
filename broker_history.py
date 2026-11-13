@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
-from portfolio_analytics import combine_positions, number, order_time, replay_fills
+from portfolio_analytics import combine_positions, futu_instrument, futu_quote_code, number, opening_positions_at, order_time, replay_fills
 
 
 HISTORY_LOCK = threading.Lock()
@@ -33,7 +33,7 @@ def get_opening_prices(symbols, start, host, port, path):
                 for index, symbol in enumerate(missing):
                     if index:
                         time.sleep(0.55)
-                    ret, data, _ = context.request_history_kline("US." + symbol,
+                    ret, data, _ = context.request_history_kline(futu_quote_code(symbol),
                         start=(day - timedelta(days=14)).isoformat(), end=(day - timedelta(days=1)).isoformat(),
                         ktype=KLType.K_DAY, autype=AuType.NONE, max_count=20)
                     if ret != RET_OK:
@@ -50,20 +50,16 @@ def get_opening_prices(symbols, start, host, port, path):
     return prices
 
 
-def us_stock(code):
-    return str(code).startswith("US.") and not re.search(r"\d{6}[CP]\d+$", str(code))
-
-
 def futu_fills(records):
     fills = []
     seen = set()
     for row in records:
         key = str(row["deal_id"])
-        if key in seen or not us_stock(row["code"]) or row.get("status", "OK") != "OK" or row["trd_side"] not in {"BUY", "SELL"}:
+        if key in seen or not str(row["code"]).startswith("US.") or row.get("status", "OK") != "OK" or row["trd_side"] not in {"BUY", "SELL", "SELL_SHORT", "BUY_BACK"}:
             continue
         seen.add(key)
         filled_at = datetime.fromisoformat(row["create_time"]).replace(tzinfo=US_TIME).astimezone(timezone.utc)
-        fills.append({"symbol": row["code"][3:], "side": row["trd_side"],
+        fills.append({**futu_instrument(row["code"]), "side": row["trd_side"],
             "filled_quantity": str(row["qty"]), "filled_price": str(row["price"]),
             "filled_time_at": filled_at.isoformat()})
     return fills
@@ -115,7 +111,7 @@ def get_futu_history(context, acc_id, trd_env, market, start, positions, cache_p
         period_fills = [row for row in fills if order_time(row) >= start]
         prefix = [row for row in fills if order_time(row) < start]
         saved = account.get("baseline", {})
-        if saved.get("start") == start.isoformat():
+        if saved.get("start") == start.isoformat() and saved.get("scope") == "stocks-options-v1":
             opening = saved["positions"]
         else:
             end = start_day - timedelta(days=1)
@@ -130,18 +126,17 @@ def get_futu_history(context, acc_id, trd_env, market, start, positions, cache_p
                 live = combine_positions(positions)
                 matched = (not any(row["unmatched_sell"] for row in stats.values()) and all(
                     abs(book.get(symbol, {}).get("quantity", Decimal(0)) - number(live.get(symbol, {}).get("quantity"))) <= Decimal("0.00001")
-                    for symbol in set(book) | set(live)))
+                    for symbol in set(book) | set(live)
+                    if symbol in live or book[symbol].get("instrument_type") != "OPTION"))
                 if matched or begin == date(2000, 1, 1):
                     break
                 end = begin - timedelta(days=1)
                 time.sleep(3.1)
             if not matched:
                 raise RuntimeError("富途历史成交无法完整还原期初持仓，请核对转仓、拆股及历史账单")
-            _, book, _ = replay_fills([], prefix)
-            opening = [{"symbol": symbol, "quantity": str(row["quantity"]),
-                "cost_price": str(row["cost"] / row["quantity"])} for symbol, row in book.items() if row["quantity"]]
+            opening = opening_positions_at([], prefix, start)
             if matched:
-                account["baseline"] = {"start": start.isoformat(), "positions": opening}
+                account["baseline"] = {"start": start.isoformat(), "positions": opening, "scope": "stocks-options-v1"}
         days = account.setdefault("cash_days", {})
         day = start_day
         last_call = 0
@@ -165,6 +160,9 @@ def get_futu_history(context, acc_id, trd_env, market, start, positions, cache_p
         records = [row for key, item in days.items() if start_day.isoformat() <= key <= today.isoformat() for row in item["records"]]
         symbols = {row["symbol"] for row in opening + positions + period_fills}
         dividends, complete, warnings = futu_dividends(records, symbols, today)
+        temporary = cache_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(cache, ensure_ascii=False, default=str), encoding="utf-8")
+        temporary.replace(cache_path)
         return opening, period_fills, dividends, complete, warnings
 
 

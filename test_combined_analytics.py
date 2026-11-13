@@ -111,12 +111,14 @@ class CombinedAnalyticsTests(unittest.TestCase):
         self.assertFalse(complete)
         self.assertTrue(warnings)
 
-    def test_futu_fill_times_use_market_timezone_and_exclude_options(self):
+    def test_futu_fill_times_use_market_timezone_and_include_options_but_exclude_hk(self):
         stock = {"deal_id": 1, "code": "US.SPY", "trd_side": "BUY", "qty": 1, "price": 100, "create_time": "2026-07-19 12:30:00"}
         fills = futu_fills([stock, stock, {**stock, "deal_id": 2, "code": "US.SPY261218C500000"},
                             {**stock, "deal_id": 3, "code": "HK.00823"}])
-        self.assertEqual(len(fills), 1)
+        self.assertEqual(len(fills), 2)
         self.assertEqual(fills[0]["filled_time_at"], "2026-07-19T16:30:00+00:00")
+        self.assertEqual(fills[1]["symbol"], "SPY261218C00500000")
+        self.assertEqual(fills[1]["multiplier"], "100")
 
     def test_csv_import_replaces_records_and_invalid_import_preserves_prior_data(self):
         with tempfile.TemporaryDirectory() as directory:

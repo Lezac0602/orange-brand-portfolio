@@ -79,8 +79,17 @@ const checks = `
   const shortSymbols = beforeClose.positions.filter((item) => Number(item.quantity) < 0).map((item) => item.symbol);
   applyWebullPortfolio({ ...beforeClose, positions: beforeClose.positions.filter((item) => Number(item.quantity) >= 0) });
   if (shortSymbols.some((symbol) => holdings.find((item) => item.symbol === symbol).webull !== '0')) throw Error('Closed short position was not cleared');
+  const stockShares = holdings.find((item) => item.symbol === 'RKLB').totalShares;
+  const shortOption = { symbol: 'RKLB', instrument_type: 'OPTION', quantity: '-1', market_value: '-1143', cost_price: '13.10' };
+  const longOption = { ...shortOption, quantity: '1', market_value: '200' };
+  applyWebullPortfolio({ ...beforeClose, positions: [...beforeClose.positions, shortOption], futu_positions: [...beforeClose.futu_positions, longOption] });
+  if (holdings.find((item) => item.symbol === 'RKLB').totalShares !== stockShares) throw Error('Options were added to RKLB stock shares');
+  const expectedNet = holdings.reduce((sum, item) => sum + toCurrencyNumber(item.marketValue), 0) + Number(beforeClose.webull_cash_usd) + Number(beforeClose.futu_cash_usd) - 943;
+  if (Math.abs(toCurrencyNumber(metricValues[0].textContent) - expectedNet) > .01) throw Error('Option liability was not deducted from account assets');
+  if (positionQuantity(shortOption) !== '卖出 1 张') throw Error('Short option label lost its direction');
 `;
 
+const metricValues = [{ textContent: '' }, { textContent: '' }, { textContent: '' }];
 vm.runInNewContext([
   grab('const categories =', 'const tacticalHoldings ='),
   grab('const tacticalHoldings =', 'const holdings ='),
@@ -91,10 +100,11 @@ vm.runInNewContext([
   checks
 ].join('\n'), {
   console,
+  metricValues,
   document: {
     getElementById: () => null,
     querySelector: () => null,
-    querySelectorAll: () => []
+    querySelectorAll: (selector) => selector === '.hero-stats .metric-value' ? metricValues : []
   },
   fetch: () => Promise.reject()
 });

@@ -2,10 +2,50 @@ from collections import defaultdict
 from calendar import monthrange
 from datetime import datetime, timezone
 from decimal import Decimal
+import re
 from zoneinfo import ZoneInfo
 
 
 PERIODS = {"3m": (3, "3个月"), "6m": (6, "6个月"), "1y": (12, "一年"), "all": (None, "全部")}
+
+
+def option_contract(underlying, expiry, strike, kind, multiplier):
+    expiry = datetime.strptime(expiry, "%Y-%m-%d").date()
+    strike, multiplier = number(strike), number(multiplier)
+    kind = {"PUT": "P", "CALL": "C", "P": "P", "C": "C"}.get(str(kind).upper())
+    underlying = str(underlying).upper()
+    if not kind or strike <= 0 or multiplier <= 0 or not re.fullmatch(r"[A-Z][A-Z0-9.-]*", underlying) or strike * 1000 != int(strike * 1000):
+        raise ValueError("期权合约信息不完整，请核对标的、行权价、到期日和合约乘数")
+    symbol = f"{underlying}{expiry:%y%m%d}{kind}{int(strike * 1000):08d}"
+    if multiplier != 100:
+        symbol += "X" + str(multiplier.normalize())
+    return {"symbol": symbol, "instrument_type": "OPTION", "underlying": underlying,
+        "expiry": expiry.isoformat(), "strike": f"{strike.normalize():f}", "option_type": kind,
+        "multiplier": f"{multiplier.normalize():f}", "display_name": f"{underlying} {expiry} ${strike.normalize():f} {'看跌' if kind == 'P' else '看涨'}"}
+
+
+def futu_instrument(code):
+    symbol = str(code).upper().removeprefix("US.")
+    match = re.fullmatch(r"([A-Z][A-Z0-9.-]*?)(\d{6})([CP])(\d+)", symbol)
+    if not match:
+        return {"symbol": symbol, "instrument_type": "EQUITY", "multiplier": "1"}
+    root, expiry, kind, strike = match.groups()
+    # Adjusted contracts need their actual deliverable, rather than an assumed 100 shares.
+    if root[-1].isdigit():
+        raise ValueError(f"富途调整期权 {symbol} 需核对合约乘数与交割物")
+    return option_contract(root, datetime.strptime(expiry, "%y%m%d").date().isoformat(), Decimal(strike) / 1000, kind, 100)
+
+
+def futu_quote_code(symbol):
+    match = re.fullmatch(r"([A-Z][A-Z0-9.-]*?)(\d{6})([CP])(\d{8})", symbol)
+    if match:
+        root, expiry, kind, strike = match.groups()
+        return f"US.{root}{expiry}{kind}{int(strike)}"
+    return "US." + symbol
+
+
+def instrument_fields(row):
+    return {key: row[key] for key in ("instrument_type", "underlying", "expiry", "strike", "option_type", "multiplier", "display_name") if key in row}
 
 
 def analytics_window(period, now, history_start):
@@ -26,7 +66,7 @@ def analytics_window(period, now, history_start):
 
 def opening_positions_at(positions, fills, start):
     _, book, _ = replay_fills(positions, [row for row in fills if order_time(row) < start])
-    return [{"symbol": symbol, "quantity": str(row["quantity"]), "cost_price": str(row["cost"] / row["quantity"])}
+    return [{"symbol": symbol, **instrument_fields(row), "quantity": str(row["quantity"]), "cost_price": str(row["cost"] / row["quantity"] / number(row.get("multiplier", 1)))}
         for symbol, row in book.items() if row["quantity"]]
 
 
@@ -51,34 +91,55 @@ def combine_positions(positions):
         symbol = str(row.get("symbol", "")).upper()
         if not symbol:
             continue
-        item = merged.setdefault(symbol, {"symbol": symbol, "quantity": Decimal(0),
+        item = merged.setdefault(symbol, {"symbol": symbol, **instrument_fields(row), "quantity": Decimal(0),
             "cost_value": Decimal(0), "market_value": Decimal(0), "unrealized_profit_loss": Decimal(0)})
         qty = number(row.get("quantity"))
-        cost = qty * number(row.get("cost_price"))
-        value = number(row["market_value"]) if "market_value" in row else qty * number(row.get("last_price"))
+        multiplier = number(row.get("multiplier", 1))
+        cost = qty * number(row.get("cost_price")) * multiplier
+        value = number(row["market_value"]) if "market_value" in row else qty * number(row.get("last_price")) * multiplier
         item["quantity"] += qty
         item["cost_value"] += cost
         item["market_value"] += value
         item["unrealized_profit_loss"] += number(row["unrealized_profit_loss"]) if row.get("unrealized_profit_loss") is not None else value - cost
     for row in merged.values():
-        row["cost_price"] = row["cost_value"] / row["quantity"] if row["quantity"] else Decimal(0)
-        row["last_price"] = row["market_value"] / row["quantity"] if row["quantity"] else Decimal(0)
+        units = row["quantity"] * number(row.get("multiplier", 1))
+        row["cost_price"] = row["cost_value"] / units if units else Decimal(0)
+        row["last_price"] = row["market_value"] / units if units else Decimal(0)
     return merged
 
 
 def replay_fills(opening_positions, fills):
     opening = combine_positions(opening_positions)
-    book = {symbol: {"quantity": row["quantity"], "cost": row["cost_value"]} for symbol, row in opening.items()}
+    book = {symbol: {**instrument_fields(row), "quantity": row["quantity"], "cost": row["cost_value"]} for symbol, row in opening.items()}
     stats = defaultdict(lambda: {"buy_quantity": Decimal(0), "buy_cost": Decimal(0),
         "realized": Decimal(0), "unmatched_sell": Decimal(0)})
     for order in sorted(fills, key=lambda row: order_time(row) or datetime.min.replace(tzinfo=timezone.utc)):
         symbol = str(order.get("symbol", "")).upper()
         side = str(order.get("side", "")).upper()
         qty, price = number(order.get("filled_quantity")), number(order.get("filled_price"))
-        if not symbol or qty <= 0 or side not in {"BUY", "SELL"}:
+        is_option = order.get("instrument_type") == "OPTION"
+        if not symbol or qty <= 0 or side not in ({"BUY", "SELL", "SELL_SHORT", "BUY_BACK"} if is_option else {"BUY", "SELL"}):
             continue
-        position = book.setdefault(symbol, {"quantity": Decimal(0), "cost": Decimal(0)})
+        position = book.setdefault(symbol, {**instrument_fields(order), "quantity": Decimal(0), "cost": Decimal(0)})
         item = stats[symbol]
+        if is_option:
+            direction = Decimal(1) if side in {"BUY", "BUY_BACK"} else Decimal(-1)
+            price *= number(order["multiplier"])
+            if position["quantity"] * direction < 0:
+                matched = min(qty, abs(position["quantity"]))
+                average = position["cost"] / position["quantity"]
+                item["realized"] += matched * (average - price) * direction
+                position["cost"] += direction * matched * average
+                position["quantity"] += direction * matched
+                qty -= matched
+            if qty and side == "BUY_BACK":
+                item["unmatched_sell"] += qty
+            elif qty:
+                position["quantity"] += direction * qty
+                position["cost"] += direction * qty * price
+                item["buy_quantity"] += qty
+                item["buy_cost"] += qty * price
+            continue
         if side == "BUY":
             position["quantity"] += qty
             position["cost"] += qty * price
@@ -133,23 +194,26 @@ def calculate_portfolio_analytics(opening_positions, current_positions, fills, t
         unrealized = number(live.get("unrealized_profit_loss"))
         item = stats[symbol]
         initial = opening.get(symbol, {})
-        historical_qty = number(initial.get("quantity")) + item["buy_quantity"]
-        invested = number(initial.get("cost_value")) + item["buy_cost"]
         calculated = book.get(symbol, {"quantity": Decimal(0), "cost": Decimal(0)})
-        calculated_cost = calculated["cost"] / calculated["quantity"] if calculated["quantity"] else Decimal(0)
+        metadata = instrument_fields(live or calculated)
+        multiplier = number(metadata.get("multiplier", 1))
+        is_option = metadata.get("instrument_type") == "OPTION"
+        historical_qty = (abs(number(initial.get("quantity"))) if is_option else number(initial.get("quantity"))) + item["buy_quantity"]
+        invested = (abs(number(initial.get("cost_value"))) if is_option else number(initial.get("cost_value"))) + item["buy_cost"]
+        calculated_cost = calculated["cost"] / calculated["quantity"] / multiplier if calculated["quantity"] else Decimal(0)
         reconciled = (abs(calculated["quantity"] - qty) <= Decimal("0.00001")
             and (not qty or abs(calculated_cost - position_cost) <= Decimal("0.03")) and not item["unmatched_sell"])
         # An unmatched sale or corporate action needs a statement, not a zero-cost sale.
         realized = item["realized"] if reconciled else None
-        dividend = number(dividends.get(symbol)) if dividends_complete else None
+        dividend = Decimal(0) if is_option else (number(dividends.get(symbol)) if dividends_complete else None)
         pnl = unrealized + realized + dividend if realized is not None and dividend is not None else None
-        rows.append({"symbol": symbol, "quantity": str(qty), "market_value": str(number(live.get("market_value"))),
+        rows.append({"symbol": symbol, **metadata, "quantity": str(qty), "market_value": str(number(live.get("market_value"))),
             "opening_quantity": str(number(initial.get("quantity"))), "opening_cost_value": str(number(initial.get("cost_value"))),
-            "position_value": str(qty * position_cost), "historical_quantity": str(historical_qty),
+            "position_value": str(qty * position_cost * multiplier), "historical_quantity": str(historical_qty),
             "position_cost": str(position_cost) if qty else None,
-            "historical_cost": str(invested / historical_qty) if historical_qty else None,
+            "historical_cost": str(invested / historical_qty / multiplier) if historical_qty else None,
             "last_price": str(live.get("last_price")) if qty else None,
-            "unrealized_pnl": str(unrealized), "unrealized_pnl_pct": str(unrealized / (qty * position_cost) * 100) if qty * position_cost else None,
+            "unrealized_pnl": str(unrealized), "unrealized_pnl_pct": str(unrealized / abs(qty * position_cost * multiplier) * 100) if qty * position_cost else None,
             "realized_pnl": str(realized) if realized is not None else None,
             "dividends": str(dividend) if dividend is not None else None,
             "dividend_pct": str(dividend / invested * 100) if dividend is not None and invested else None,
@@ -168,7 +232,7 @@ def value_period_analytics(result, prices):
     for row in rows:
         qty = number(row["opening_quantity"])
         price = prices.get(row["symbol"])
-        opening_pnl = qty * number(price) - number(row["opening_cost_value"]) if price is not None else (None if qty else Decimal(0))
+        opening_pnl = qty * number(price) * number(row.get("multiplier", 1)) - number(row["opening_cost_value"]) if price is not None else (None if qty else Decimal(0))
         row["opening_unrealized_pnl"] = str(opening_pnl) if opening_pnl is not None else None
         pnl = number(row["total_pnl"]) - opening_pnl if row["total_pnl"] is not None and opening_pnl is not None else None
         row["total_pnl"] = str(pnl) if pnl is not None else None
@@ -184,7 +248,7 @@ def merge_portfolio_analytics(results):
     merged = {}
     for result in results:
         for source in result["rows"]:
-            row = merged.setdefault(source["symbol"], {"symbol": source["symbol"], "brokers": [], "reconciled": True,
+            row = merged.setdefault(source["symbol"], {"symbol": source["symbol"], **instrument_fields(source), "brokers": [], "reconciled": True,
                 **{key: Decimal(0) for key in ("quantity", "market_value", "position_value", "historical_quantity", "invested_value", "unrealized_pnl", "realized_pnl", "dividends", "total_pnl")}})
             row["brokers"].append({"broker": result.get("broker", ""), **source})
             row["reconciled"] &= source["reconciled"]
@@ -193,10 +257,11 @@ def merge_portfolio_analytics(results):
     rows = []
     for row in merged.values():
         qty, invested, position = row["quantity"], row["invested_value"], row["position_value"]
-        row.update({"position_cost": position / qty if qty else None,
-            "historical_cost": invested / row["historical_quantity"] if row["historical_quantity"] else None,
-            "last_price": row["market_value"] / qty if qty else None,
-            "unrealized_pnl_pct": row["unrealized_pnl"] / position * 100 if position else None,
+        multiplier = number(row.get("multiplier", 1))
+        row.update({"position_cost": position / qty / multiplier if qty else None,
+            "historical_cost": invested / row["historical_quantity"] / multiplier if row["historical_quantity"] else None,
+            "last_price": row["market_value"] / qty / multiplier if qty else None,
+            "unrealized_pnl_pct": row["unrealized_pnl"] / abs(position) * 100 if position else None,
             "dividend_pct": row["dividends"] / invested * 100 if row["dividends"] is not None and invested else None,
             "total_pnl_pct": row["total_pnl"] / invested * 100 if row["total_pnl"] is not None and invested else None})
         rows.append({key: str(value) if isinstance(value, Decimal) else value for key, value in row.items()})
