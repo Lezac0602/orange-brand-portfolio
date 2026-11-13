@@ -43,6 +43,7 @@ class ReturnMethodTests(unittest.TestCase):
     def test_webull_opening_cash_comes_from_reconciled_statement_and_stale_flows_are_rejected(self):
         start, end = datetime(2026, 8, 13, tzinfo=timezone.utc), datetime(2026, 8, 31, tzinfo=timezone.utc)
         flows = {"coverage_start": "2026-08-01", "as_of": "2026-08-31",
+            "verified_at": "2026-08-31T00:00:00+00:00", "verified_cash_usd": "190",
             "external_flows": [{"time": "2026-08-15T00:00:00+00:00", "amount": "100", "currency": "USD", "kind": "DEPOSIT", "status": "COMPLETED"}],
             **{key: [] for key in ("withdrawals", "currency_exchanges", "fund_transfers", "security_transfers_in", "security_transfers_out")}}
         month = {"start": "2026-08-01T00:00:00+00:00", "end": "2026-09-01T00:00:00+00:00",
@@ -52,15 +53,17 @@ class ReturnMethodTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             ledger, external = Path(directory) / "ledger.json", Path(directory) / "flows.json"
             external.write_text(json.dumps(flows), encoding="utf-8")
-            self.assertFalse(get_webull_cashflow_audit(start, end, ledger, external)["verified"])
+            self.assertFalse(get_webull_cashflow_audit(start, end, ledger, external, 190)["verified"])
             ledger.write_text(json.dumps({"source": "monthly_statement", "months": [month]}), encoding="utf-8")
-            audit = get_webull_cashflow_audit(start, end, ledger, external)
+            audit = get_webull_cashflow_audit(start, end, ledger, external, 190)
             self.assertTrue(audit["verified"])
             self.assertEqual(Decimal(audit["opening_cash"]), 90)
             self.assertEqual(audit["external_flow_count"], 1)
-            self.assertFalse(get_webull_cashflow_audit(start, datetime(2026, 9, 1, tzinfo=timezone.utc), ledger, external)["verified"])
+            self.assertFalse(get_webull_cashflow_audit(start, end, ledger, external, 191)["verified"])
+            self.assertFalse(get_webull_cashflow_audit(start, end, ledger, external, 190, datetime(2026, 8, 31, 1, tzinfo=timezone.utc))["verified"])
+            self.assertFalse(get_webull_cashflow_audit(start, datetime(2026, 9, 1, tzinfo=timezone.utc), ledger, external, 190)["verified"])
             ledger.write_text(json.dumps({"source": "monthly_statement", "months": [{**month, "closing_cash": "191"}]}), encoding="utf-8")
-            self.assertFalse(get_webull_cashflow_audit(start, end, ledger, external)["verified"])
+            self.assertFalse(get_webull_cashflow_audit(start, end, ledger, external, 190)["verified"])
 
     def test_external_deposits_enable_money_return_without_inventing_time_return(self):
         result = calculate_portfolio_analytics([{"symbol": "TEST", "quantity": 1, "cost_price": 100}],

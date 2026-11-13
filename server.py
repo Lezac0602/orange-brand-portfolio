@@ -536,7 +536,9 @@ def get_webull_analytics(baseline, start=None):
         "fees_included": False,
         "broker": "Webull",
         "warnings": warnings + action_warnings,
-        "cashflow_audit": get_webull_cashflow_audit(start, datetime.now(timezone.utc), WEBULL_CASH_LEDGER, WEBULL_EXTERNAL_FLOWS),
+        "cashflow_audit": get_webull_cashflow_audit(start, datetime.now(timezone.utc), WEBULL_CASH_LEDGER,
+            WEBULL_EXTERNAL_FLOWS, live.get("webull_cash_usd"),
+            max((order_time(row) for row in fills if row.get("side") not in {"SPLIT", "GIFT"}), default=None)),
     })
     return result
 

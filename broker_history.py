@@ -39,12 +39,17 @@ def get_webull_stock_events(start, end, path):
     return result
 
 
-def get_webull_cashflow_audit(start, end, ledger_path, flows_path):
+def get_webull_cashflow_audit(start, end, ledger_path, flows_path, current_cash=None, last_trade_at=None):
     unavailable = {"verified": False, "reason": "Webull 入出金记录及期初美元现金尚未完整核对"}
     if not flows_path.exists():
         return unavailable
     try:
         saved = json.loads(flows_path.read_text(encoding="utf-8"))
+        verified_at = datetime.fromisoformat(saved["verified_at"])
+        if (verified_at.utcoffset() is None or current_cash is None
+                or Decimal(str(current_cash)) != Decimal(saved["verified_cash_usd"])
+                or (last_trade_at is not None and last_trade_at > verified_at)):
+            return {"verified": False, "reason": "Webull 现金或成交已变化，需更新入出金核对记录"}
         if (date.fromisoformat(saved["coverage_start"]) > start.astimezone(US_TIME).date()
                 or date.fromisoformat(saved["as_of"]) < end.astimezone(ZoneInfo("Asia/Hong_Kong")).date()
                 or any(saved[key] for key in ("withdrawals", "currency_exchanges", "fund_transfers", "security_transfers_in", "security_transfers_out"))):
@@ -79,7 +84,8 @@ def get_webull_cashflow_audit(start, end, ledger_path, flows_path):
                 raise ValueError("Statement cash does not reconcile")
             opening += sum((amount for at, amount in entries if at < start), Decimal(0))
             return {"verified": True, "opening_cash": str(opening), "external_flows": flows,
-                "external_flow_count": len(flows), "reason": f"Webull 月结单现金已对账；入出金核对至 {saved['as_of']}"}
+                "external_flow_count": len(flows), "as_of": saved["as_of"],
+                "reason": f"Webull 月结单现金已对账；入出金核对至 {saved['as_of']}"}
         return unavailable
     except (ValueError, KeyError, TypeError, InvalidOperation):
         return {"verified": False, "reason": "Webull 月结单现金或入出金记录未通过核对"}

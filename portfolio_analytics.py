@@ -358,6 +358,9 @@ def aggregate_return_methods(accounts):
                     datetime.fromisoformat(first["period_start"]) if first.get("period_start") else None,
                     datetime.fromisoformat(first["as_of"]) if first.get("as_of") else None)
                 reason = "合并两家美元净资产及外部现金流，按现金流时间计算区间 IRR；未年化；含券商赠股收益" if flows else "区间无外部现金流，按合并美元净资产计算；未年化"
+                checked = sorted({item["cashflow_audit"]["as_of"] for item in accounts if item.get("cashflow_audit", {}).get("as_of")})
+                if checked:
+                    reason += "；入出金核对至 " + "、".join(checked)
             else:
                 reason = "合并时间加权收益率需两家在每次外部现金流发生时的历史净值"
         methods[method] = {"rate_pct": rate, "reason": reason}
