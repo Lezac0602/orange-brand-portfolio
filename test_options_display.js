@@ -1,0 +1,45 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const source = fs.readFileSync('portfolio-sync.js', 'utf8');
+const body = { innerHTML: '' }, foot = { innerHTML: '' };
+const optionBody = { innerHTML: '' }, optionFoot = { innerHTML: '' };
+const nodes = {
+  portfolioAnalyticsTable: { hidden: true, querySelector: (tag) => tag === 'tbody' ? body : foot },
+  portfolioOptionsTable: { hidden: true, querySelector: (tag) => tag === 'tbody' ? optionBody : optionFoot },
+  portfolioReturnSummary: { hidden: true, innerHTML: '' }
+};
+const context = vm.createContext({
+  document: { getElementById: (id) => nodes[id] || null },
+  money: (value) => '$' + Number(value).toFixed(2),
+  shareText: (value) => String(Number(value))
+});
+vm.runInContext(source.slice(source.indexOf('function escapeHtml('), source.indexOf('async function runPortfolioSync(')), context);
+const row = {
+  symbol: 'TEST270617P00010000', instrument_type: 'OPTION', display_name: 'TEST 2027-06-17 $10 看跌',
+  multiplier: '100', quantity: '-1', market_value: '-400', reconciled: true,
+  realized_pnl: '200', unrealized_pnl: '100', total_pnl: '300',
+  brokers: [
+    { broker: 'Futu', instrument_type: 'OPTION', quantity: '0', realized_pnl: '200', unrealized_pnl: '0', opening_unrealized_pnl: '0', total_pnl: '200' },
+    { broker: 'Webull', instrument_type: 'OPTION', quantity: '-1', realized_pnl: '0', unrealized_pnl: '100', opening_unrealized_pnl: '0', total_pnl: '100' }
+  ]
+};
+const data = {
+  rows: [row], total_pnl: null, period_start: '2026-07-19T16:00:00Z', as_of: '2026-11-13T06:00:00Z',
+  option_summary: { realized_pnl: '200', unrealized_pnl: '100', total_pnl: '300',
+    by_broker: { Futu: { realized_pnl: '200' }, Webull: { realized_pnl: '0' } } }
+};
+context.renderPortfolioAnalytics(data);
+assert.match(nodes.portfolioReturnSummary.innerHTML, /期权已实现盈亏/);
+assert.match(nodes.portfolioReturnSummary.innerHTML, /富途 \$200.00/);
+assert.match(optionBody.innerHTML, /已平仓/);
+assert.match(optionBody.innerHTML, /卖出 1 张/);
+assert.match(optionBody.innerHTML, /TEST 2027-06-17/);
+assert.match(optionFoot.innerHTML, /\$300.00/);
+assert.equal(nodes.portfolioOptionsTable.hidden, false);
+context.renderPortfolioAnalytics({ ...data, rows: [] });
+assert.equal(nodes.portfolioOptionsTable.hidden, true, 'A period without options must hide the old contract rows');
+context.renderPortfolioAnalytics({ ...data, option_summary: { realized_pnl: null, by_broker: {} } });
+assert.match(optionFoot.innerHTML, /待补齐/, 'Missing option history must not be displayed as zero profit');
+console.log('historical option display checks passed');

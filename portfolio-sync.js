@@ -432,6 +432,7 @@ function ensurePortfolioAnalyticsSection() {
     .analytics-import label { display:inline-block; margin:8px 12px 8px 0; }
     .analytics-import input { max-width:100%; }
     .analytics-actions select { margin-left:8px; padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:#171b2b; color:inherit; font:inherit; }
+    .analytics-options-table { min-width:850px; margin-bottom:24px; }
   `;
   document.head.appendChild(style);
 
@@ -442,7 +443,7 @@ function ensurePortfolioAnalyticsSection() {
     <div class="section-head">
       <div>
         <h2 class="section-title">Webull + 富途 合并盈亏统计</h2>
-        <p class="section-note">合并统计 Webull 与富途的美股、ETF 及期权，含区间内已平仓交易。同一股票、同一期权合约分别合并；分红按实际到账的税后金额统计。</p>
+        <p class="section-note">合并统计 Webull 与富途的美股、ETF 及期权。历史期权的平仓获利、当前期权浮盈亏均计入统计；已平仓合约保留明细，并随统计区间筛选。同一股票、同一期权合约分别合并；分红按实际到账的税后金额统计。</p>
       </div>
       <div class="section-badge">实时 API</div>
     </div>
@@ -468,6 +469,14 @@ function ensurePortfolioAnalyticsSection() {
       <span class="analytics-status" id="portfolioAnalyticsStatus" role="status"></span>
     </div>
     <div class="analytics-return-summary" id="portfolioReturnSummary" hidden></div>
+    <div id="portfolioOptionsTable" hidden>
+      <h3>期权历史交易及持仓盈亏</h3>
+      <p class="section-note">所选区间内的已实现盈亏与当前浮盈亏均已计入下方总表。区间总盈亏另扣除期初浮盈亏；交易手续费暂未计入。</p>
+      <div class="table-wrap"><table class="analytics-table analytics-options-table">
+        <thead><tr><th>券商</th><th>期权合约</th><th>当前持仓</th><th>区间已实现盈亏</th><th>当前浮盈亏</th><th>区间总盈亏</th></tr></thead>
+        <tbody></tbody><tfoot></tfoot>
+      </table></div>
+    </div>
     <div class="table-wrap" id="portfolioAnalyticsTable" hidden>
       <table class="analytics-table">
         <thead><tr>
@@ -513,15 +522,30 @@ function renderPortfolioAnalytics(data) {
   const foot = wrapper.querySelector('tfoot');
   const summary = document.getElementById('portfolioReturnSummary');
   const methods = data.return_methods || {};
+  const options = data.option_summary || {};
+  const optionBrokerText = Object.entries(options.by_broker || {}).map(([broker, item]) => `${broker === 'Futu' ? '富途' : broker} ${item.realized_pnl == null ? '待核对' : money(item.realized_pnl)}`).join('；');
   const dividendSources = Object.entries(data.broker_dividends || {}).map(([broker, amount]) => `${broker === 'Futu' ? '富途' : broker} ${amount == null ? '待补齐' : `${money(amount)}（税后）`}`).join('；');
   if (summary) {
     summary.innerHTML = [
       ['简单收益率', methods.simple?.rate_pct == null ? '—' : `${Number(methods.simple.rate_pct).toFixed(2)}%`, '总盈亏 ÷ 累计投入成本'],
+      ['期权已实现盈亏', options.realized_pnl == null ? '待核对' : money(options.realized_pnl), `所选区间平仓盈亏，已计入总表${optionBrokerText ? `；${optionBrokerText}` : ''}`],
       ['已到账净分红', data.total_dividends == null ? (Number(data.known_dividends) ? `已核实 ${money(data.known_dividends)}` : '待补齐') : money(data.total_dividends), dividendSources || (data.total_dividends == null ? '分红尚未补齐，含分红总盈亏暂不完整' : `占统计成本 ${data.total_dividend_pct == null ? '—' : `${Number(data.total_dividend_pct).toFixed(2)}%`}`)],
       ['资金加权收益率', '—', methods.money_weighted?.reason || '缺少入金/出金流水'],
       ['时间加权收益率', '—', methods.time_weighted?.reason || '缺少历史账户净值']
     ].map(([label, value, note]) => `<div class="analytics-return-card"><small>${escapeHtml(label)}</small><strong>${escapeHtml(value)}</strong><small>${escapeHtml(note)}</small></div>`).join('');
     summary.hidden = false;
+  }
+  const optionWrapper = document.getElementById('portfolioOptionsTable');
+  if (optionWrapper) {
+    const contracts = data.rows.filter((row) => row.instrument_type === 'OPTION');
+    optionWrapper.querySelector('tbody').innerHTML = contracts.flatMap((row) => (row.brokers || []).map((item) => `
+      <tr><td>${escapeHtml(item.broker === 'Futu' ? '富途' : item.broker)}</td>
+        <td>${escapeHtml(row.display_name || row.symbol)}</td><td>${positionQuantity(item)}</td>
+        <td>${pnlText(item.realized_pnl)}</td><td>${pnlText(item.unrealized_pnl)}<small>期初 ${pnlText(item.opening_unrealized_pnl)}</small></td>
+        <td>${pnlText(item.total_pnl)}</td></tr>`)).join('');
+    optionWrapper.querySelector('tfoot').innerHTML = `<tr><td colspan="3">期权合计（已计入总表）</td>
+      <td>${pnlText(options.realized_pnl)}</td><td>${pnlText(options.unrealized_pnl)}</td><td>${pnlText(options.total_pnl)}</td></tr>`;
+    optionWrapper.hidden = contracts.length === 0;
   }
   body.innerHTML = data.rows.map((row) => `
     <tr>
@@ -620,8 +644,10 @@ if (calculateButton) {
 document.getElementById('portfolioAnalyticsPeriod')?.addEventListener('change', () => {
   const table = document.getElementById('portfolioAnalyticsTable');
   const summary = document.getElementById('portfolioReturnSummary');
+  const options = document.getElementById('portfolioOptionsTable');
   if (table) table.hidden = true;
   if (summary) summary.hidden = true;
+  if (options) options.hidden = true;
   calculateButton?.click();
 });
 

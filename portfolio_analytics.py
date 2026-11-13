@@ -244,6 +244,20 @@ def value_period_analytics(result, prices):
     return {**result, **recalculated}
 
 
+def option_profit_summary(rows):
+    options = [row for row in rows if row.get("instrument_type") == "OPTION"]
+    groups = {"combined": options}
+    for row in options:
+        for source in row.get("brokers", []):
+            groups.setdefault(source["broker"], []).append(source)
+    totals = {}
+    for broker, items in groups.items():
+        totals[broker] = {key: str(sum((number(item[key]) for item in items), Decimal(0)))
+            if all(item[key] is not None for item in items) else None
+            for key in ("realized_pnl", "unrealized_pnl", "total_pnl")}
+    return {**totals.pop("combined"), "by_broker": totals, "contracts": len(options)}
+
+
 def merge_portfolio_analytics(results):
     merged = {}
     for result in results:
@@ -271,4 +285,5 @@ def merge_portfolio_analytics(results):
             result["total_dividends"] = result["total_dividend_pct"] = None
         if source["total_pnl"] is None:
             result["total_pnl"] = result["return_methods"]["simple"]["rate_pct"] = result["return_methods"]["simple"]["pnl"] = None
+    result["option_summary"] = option_profit_summary(rows)
     return result

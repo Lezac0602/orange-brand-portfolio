@@ -49,6 +49,11 @@ class OptionsAnalyticsTests(unittest.TestCase):
         self.assertEqual(Decimal(row["total_pnl"]), Decimal("367.41"))
         self.assertEqual(Decimal(row["dividends"]), 0)
         self.assertIsNone(result["total_dividends"])
+        self.assertEqual(Decimal(result["option_summary"]["realized_pnl"]), 200)
+        self.assertEqual(Decimal(result["option_summary"]["unrealized_pnl"]), Decimal("167.41"))
+        self.assertEqual(Decimal(result["option_summary"]["total_pnl"]), Decimal("367.41"))
+        self.assertEqual(Decimal(result["option_summary"]["by_broker"]["Futu"]["realized_pnl"]), 200)
+        self.assertEqual(result["option_summary"]["contracts"], 1)
 
     def test_short_partial_covers_and_reopening_use_premium_times_multiplier(self):
         fills = [fill("SELL_SHORT", 2, 12), fill("BUY_BACK", 1, 10, 2),
@@ -80,6 +85,28 @@ class OptionsAnalyticsTests(unittest.TestCase):
         self.assertEqual(Decimal(row["realized_pnl"]), 300)
         self.assertEqual(Decimal(row["total_pnl"]), 300)
         self.assertGreater(Decimal(row["unrealized_pnl_pct"]), 0)
+        result["broker"] = "Futu"
+        summary = merge_portfolio_analytics([result])["option_summary"]
+        self.assertEqual(Decimal(summary["total_pnl"]), 300)
+        self.assertEqual(Decimal(summary["realized_pnl"]), 300)
+        self.assertEqual(Decimal(summary["unrealized_pnl"]), 400)
+
+    def test_option_subtotal_remains_visible_when_stock_history_is_incomplete(self):
+        options = calculate_portfolio_analytics([], [], [fill("SELL_SHORT", 2, 12), fill("BUY_BACK", 2, 10, 2)])
+        options["broker"] = "Futu"
+        stocks = calculate_portfolio_analytics([], [], [{"symbol": "MISSING", "side": "SELL", "filled_quantity": 1, "filled_price": 100}])
+        stocks["broker"] = "Webull"
+        result = merge_portfolio_analytics([options, stocks])
+        self.assertIsNone(result["total_pnl"])
+        self.assertEqual(Decimal(result["option_summary"]["realized_pnl"]), 400)
+        self.assertEqual(Decimal(result["option_summary"]["total_pnl"]), 400)
+        incomplete = calculate_portfolio_analytics([], [], [fill("BUY_BACK", 1, 10)])
+        incomplete["broker"] = "Webull"
+        summary = merge_portfolio_analytics([options, incomplete])["option_summary"]
+        self.assertIsNone(summary["realized_pnl"])
+        self.assertIsNone(summary["total_pnl"])
+        self.assertEqual(Decimal(summary["by_broker"]["Futu"]["realized_pnl"]), 400)
+        self.assertIsNone(summary["by_broker"]["Webull"]["realized_pnl"])
 
     def test_missing_cover_history_stays_unknown_and_adjusted_contracts_require_details(self):
         row = calculate_portfolio_analytics([], [], [fill("BUY_BACK", 1, 10)])["rows"][0]
