@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from broker_history import audit_futu_cashflows, get_split_events, get_webull_cashflow_audit, get_webull_stock_events
-from portfolio_analytics import aggregate_return_methods, calculate_portfolio_analytics, merge_portfolio_analytics, money_weighted_return, opening_positions_at, value_period_analytics
+from portfolio_analytics import aggregate_return_methods, calculate_portfolio_analytics, exclude_analytics_symbols, merge_portfolio_analytics, money_weighted_return, opening_positions_at, value_period_analytics
 
 
 def trade(side, quantity, price, day=1):
@@ -16,6 +16,23 @@ def trade(side, quantity, price, day=1):
 
 
 class ReturnMethodTests(unittest.TestCase):
+    def test_user_excluded_stock_removes_profit_cost_dividends_and_preserves_account_weights(self):
+        opening = [{"symbol": "SKIP", "quantity": 1, "cost_price": 100},
+            {"symbol": "KEEP", "quantity": 1, "cost_price": 100}]
+        current = [{**row, "last_price": 110 if row["symbol"] == "SKIP" else 120} for row in opening]
+        result = calculate_portfolio_analytics(opening, current, [], 100, {"SKIP": 5, "KEEP": 2})
+        result.update(broker="Webull", cashflow_audit={"verified": True, "external_flow_count": 0, "net_cash_change": "0", "reason": "audited"})
+        result = value_period_analytics(exclude_analytics_symbols(result, {"SKIP"}), {"KEEP": 100})
+        merged = merge_portfolio_analytics([result])
+        self.assertEqual([row["symbol"] for row in merged["rows"]], ["KEEP"])
+        self.assertEqual(Decimal(merged["total_pnl"]), 22)
+        self.assertEqual(Decimal(merged["invested_value"]), 100)
+        self.assertEqual(Decimal(merged["total_dividends"]), 2)
+        self.assertEqual(Decimal(merged["total_funds"]), 330)
+        self.assertAlmostEqual(float(merged["rows"][0]["fund_weight_pct"]), 120 / 330 * 100)
+        self.assertIsNone(merged["return_methods"]["money_weighted"]["rate_pct"])
+        self.assertIsNone(merged["return_methods"]["time_weighted"]["rate_pct"])
+
     def test_money_weighted_return_uses_cashflow_timing_and_is_not_annualized(self):
         start, end = datetime(2026, 8, 1, tzinfo=timezone.utc), datetime(2026, 8, 31, tzinfo=timezone.utc)
         flows = [{"time": "2026-08-16T00:00:00+00:00", "amount": "100"}]

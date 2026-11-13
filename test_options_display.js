@@ -63,4 +63,11 @@ context.renderPortfolioAnalytics({ ...data, return_methods: {
 assert.match(nodes.portfolioReturnSummary.innerHTML, /9.88%/);
 assert.match(nodes.portfolioReturnSummary.innerHTML, /8.77%/);
 assert.doesNotMatch(nodes.portfolioReturnSummary.innerHTML, /资金加权收益率 · 富途/);
+nodes.portfolioAnalyticsScope = { hidden: true, textContent: '' };
+context.renderPortfolioAnalytics({ ...data, excluded_symbols: ['SKIP'], return_methods: {
+  simple: { rate_pct: '12', reason: '区间收益未年化' }
+} });
+assert.match(nodes.portfolioReturnSummary.innerHTML, /简单收益率 · 不含 SKIP/);
+assert.match(nodes.portfolioAnalyticsScope.textContent, /盈亏、成本、分红及简单收益率均不含 SKIP/);
+assert.equal(nodes.portfolioAnalyticsScope.hidden, false);
 console.log('historical option display checks passed');

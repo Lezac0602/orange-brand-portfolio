@@ -18,7 +18,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from portfolio_analytics import analytics_window, calculate_portfolio_analytics, combine_positions, futu_instrument, instrument_fields, merge_portfolio_analytics, number, opening_positions_at, option_contract, order_time, replay_fills, value_period_analytics
+from portfolio_analytics import analytics_window, calculate_portfolio_analytics, combine_positions, exclude_analytics_symbols, futu_instrument, instrument_fields, merge_portfolio_analytics, number, opening_positions_at, option_contract, order_time, replay_fills, value_period_analytics
 from broker_history import get_futu_history, get_opening_prices, get_split_events, get_webull_cashflow_audit, get_webull_dividends, get_webull_stock_events, import_webull_dividends
 
 from webull.core.request import ApiRequest
@@ -466,7 +466,7 @@ def get_order_groups(trade, account_id, start_date, end_date):
     return groups
 
 
-def get_webull_analytics(baseline, start=None):
+def get_webull_analytics(baseline, start=None, excluded_symbols=()):
     live = get_webull_positions()
     if live.get("sync_state") == "awaiting_webull":
         return live
@@ -509,8 +509,9 @@ def get_webull_analytics(baseline, start=None):
         if (book.get(symbol, {}).get("instrument_type") != "OPTION"
             and abs(number(book.get(symbol, {}).get("quantity")) - number(positions.get(symbol, {}).get("quantity"))) > Decimal("0.00001"))}
     action_warnings = []
-    if gifts:
-        action_warnings.append("已计入月结单核实的零成本赠股，未增加买入资金：" + "、".join(sorted({row["symbol"] for row in gifts})))
+    included_gifts = {row["symbol"] for row in gifts if row["symbol"] not in excluded_symbols}
+    if included_gifts:
+        action_warnings.append("已计入月结单核实的零成本赠股，未增加买入资金：" + "、".join(sorted(included_gifts)))
     if mismatched:
         try:
             actions = get_split_events(mismatched, snapshot_at, datetime.now(timezone.utc),
@@ -532,7 +533,7 @@ def get_webull_analytics(baseline, start=None):
     result.update({
         "as_of": datetime.now(timezone.utc).isoformat(),
         "period_start": start.isoformat(),
-        "filled_orders": sum(row.get("side") not in {"SPLIT", "GIFT"} for row in fills),
+        "filled_orders": sum(row.get("side") not in {"SPLIT", "GIFT"} and row.get("symbol") not in excluded_symbols for row in fills),
         "fees_included": False,
         "broker": "Webull",
         "warnings": warnings + action_warnings,
@@ -554,17 +555,20 @@ def get_futu_analytics(start):
 
 
 def get_portfolio_analytics(period="all"):
+    excluded = {symbol.strip().upper() for symbol in config.get("analytics", "excluded_symbols", fallback="").split(",") if symbol.strip()}
+    if any(not re.fullmatch(r"[A-Z][A-Z0-9.-]*", symbol) for symbol in excluded):
+        raise ValueError("盈亏统计排除代码格式不正确")
     baseline = ensure_cost_baseline()
     history_start = datetime.fromisoformat(baseline["snapshot_at"]).astimezone(timezone.utc)
     window = analytics_window(period, datetime.now(timezone.utc), history_start)
     start = datetime.fromisoformat(window["period_start"])
     with ThreadPoolExecutor(max_workers=2) as executor:
-        webull_job = executor.submit(get_webull_analytics, baseline, start)
+        webull_job = executor.submit(get_webull_analytics, baseline, start, excluded)
         futu_job = executor.submit(get_futu_analytics, start)
         webull, futu = webull_job.result(), futu_job.result()
     if webull.get("sync_state") == "awaiting_webull" or isinstance(futu, dict):
         return {**webull, **(futu if isinstance(futu, dict) else {"futu_sync_state": "ready", "futu_source": "live"})}
-    sources = [webull, *futu]
+    sources = [exclude_analytics_symbols(item, excluded) for item in [webull, *futu]]
     symbols = {row["symbol"] for item in sources for row in item["rows"] if number(row["opening_quantity"])}
     price_warnings = []
     try:
@@ -582,7 +586,8 @@ def get_portfolio_analytics(period="all"):
         "known_dividends": str(sum((number(item["total_dividends"]) for item in sources), Decimal(0))),
         "broker_dividends": {broker: (str(sum(number(item["total_dividends"]) for item in sources if item["broker"] == broker))
             if all(item["total_dividends"] is not None for item in sources if item["broker"] == broker) else None) for broker in ("Webull", "Futu")},
-        "brokers": ["Webull", "Futu"], "warnings": price_warnings + list(dict.fromkeys(warning for item in sources for warning in item.get("warnings", [])))})
+        "brokers": ["Webull", "Futu"], "excluded_symbols": sorted(excluded),
+        "warnings": price_warnings + list(dict.fromkeys(warning for item in sources for warning in item.get("warnings", [])))})
     return result
 
 

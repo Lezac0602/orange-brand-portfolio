@@ -167,9 +167,9 @@ def replay_fills(opening_positions, fills):
     return opening, book, stats
 
 
-def summarize(rows, total_cash):
+def summarize(rows, total_cash, account_funds=None):
     market = sum((number(row["market_value"]) for row in rows), Decimal(0))
-    funds = market + number(total_cash)
+    funds = market + number(total_cash) if account_funds is None else number(account_funds)
     invested = sum((number(row["invested_value"]) for row in rows), Decimal(0))
     for row in rows:
         row["weight_pct"] = str(number(row["market_value"]) / market * 100 if market else 0)
@@ -277,6 +277,18 @@ def money_weighted_return(opening, closing, flows, start=None, end=None):
     return str(math.expm1((low + high) / 2) * 100)
 
 
+def exclude_analytics_symbols(result, symbols):
+    excluded = sorted({row["symbol"] for row in result["rows"] if row["symbol"] in symbols})
+    if not excluded:
+        return result
+    rows = [row for row in result["rows"] if row["symbol"] not in symbols]
+    funds = result["total_funds"]
+    return {**result, **summarize(rows, result["total_cash"], funds),
+        "account_funds": funds, "excluded_symbols": excluded,
+        "cashflow_audit": {"verified": False,
+            "reason": "统计不含 " + "、".join(excluded) + "，其余持仓无法直接沿用完整账户现金流计算加权收益率"}}
+
+
 def value_period_analytics(result, prices):
     rows = result["rows"]
     for row in rows:
@@ -287,7 +299,7 @@ def value_period_analytics(result, prices):
         pnl = number(row["total_pnl"]) - opening_pnl if row["total_pnl"] is not None and opening_pnl is not None else None
         row["total_pnl"] = str(pnl) if pnl is not None else None
         row["total_pnl_pct"] = str(pnl / number(row["invested_value"]) * 100) if pnl is not None and number(row["invested_value"]) else None
-    recalculated = summarize(rows, result["total_cash"])
+    recalculated = summarize(rows, result["total_cash"], result.get("account_funds"))
     if result["total_dividends"] is None:
         recalculated["total_dividends"] = recalculated["total_dividend_pct"] = None
         recalculated["total_pnl"] = recalculated["return_methods"]["simple"]["rate_pct"] = recalculated["return_methods"]["simple"]["pnl"] = None
@@ -388,7 +400,8 @@ def merge_portfolio_analytics(results):
             "dividend_pct": row["dividends"] / invested * 100 if row["dividends"] is not None and invested else None,
             "total_pnl_pct": row["total_pnl"] / invested * 100 if row["total_pnl"] is not None and invested else None})
         rows.append({key: str(value) if isinstance(value, Decimal) else value for key, value in row.items()})
-    result = summarize(rows, sum((number(item["total_cash"]) for item in results), Decimal(0)))
+    result = summarize(rows, sum((number(item["total_cash"]) for item in results), Decimal(0)),
+        sum((number(item["total_funds"]) for item in results), Decimal(0)))
     for source in results:
         if source["total_dividends"] is None:
             result["total_dividends"] = result["total_dividend_pct"] = None

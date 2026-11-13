@@ -447,6 +447,7 @@ function ensurePortfolioAnalyticsSection() {
       </div>
       <div class="section-badge">实时 API</div>
     </div>
+    <p class="section-note" id="portfolioAnalyticsScope" hidden></p>
     <details class="analytics-import">
       <summary>查看计算口径</summary>
       <p>区间总盈亏 = 当前持仓盈亏 + 区间已实现交易盈亏 + 区间净分红 − 期初持仓浮盈亏。期初价格取开始日前最近交易日收盘价；当前持仓盈亏仍按持仓成本显示。简单收益率以区间总盈亏除以期初成本加区间新开仓金额；做空按开仓金额绝对值计算，期权按合约乘数计算，不代表保证金收益率。拆股只调整股数与每股成本；已核实的零成本赠股增加股数，不增加买入资金，收益计入对应股票。总资金占比含实际美元现金及期权净市值，卖出期权记为负债。交易盈亏暂未计手续费，港股不在本次范围内。</p>
@@ -522,6 +523,12 @@ function renderPortfolioAnalytics(data) {
   const body = wrapper.querySelector('tbody');
   const foot = wrapper.querySelector('tfoot');
   const summary = document.getElementById('portfolioReturnSummary');
+  const excluded = data.excluded_symbols || [];
+  const scope = document.getElementById('portfolioAnalyticsScope');
+  if (scope) {
+    scope.textContent = excluded.length ? `本次盈亏、成本、分红及简单收益率均不含 ${excluded.join('、')}。资金占比仍以完整账户美元净资产为分母。` : '';
+    scope.hidden = excluded.length === 0;
+  }
   const methods = data.return_methods || {};
   const options = data.option_summary || {};
   const optionBrokerText = Object.entries(options.by_broker || {}).map(([broker, item]) => `${broker === 'Futu' ? '富途' : broker} ${item.realized_pnl == null ? '待核对' : money(item.realized_pnl)}`).join('；');
@@ -538,7 +545,7 @@ function renderPortfolioAnalytics(data) {
   };
   if (summary) {
     summary.innerHTML = [
-      [partialSimple ? '简单收益率 · 已核对部分' : '简单收益率', simpleRate == null ? '待核对' : `${Number(simpleRate).toFixed(2)}%`, partialSimple ? `已核对盈亏 ${money(simple.verified_pnl)} ÷ 对应投入 ${money(simple.verified_cost)}；暂不含 ${(simple.excluded_symbols || []).join('、')}，非完整账户收益率` : (simple.reason || '区间总盈亏 ÷ 累计投入成本；未年化')],
+      [partialSimple ? '简单收益率 · 已核对部分' : `简单收益率${excluded.length ? ` · 不含 ${excluded.join('、')}` : ''}`, simpleRate == null ? '待核对' : `${Number(simpleRate).toFixed(2)}%`, partialSimple ? `已核对盈亏 ${money(simple.verified_pnl)} ÷ 对应投入 ${money(simple.verified_cost)}；暂不含 ${(simple.excluded_symbols || []).join('、')}，非完整账户收益率` : (simple.reason || '区间总盈亏 ÷ 累计投入成本；未年化')],
       ['期权已实现盈亏', options.realized_pnl == null ? '待核对' : money(options.realized_pnl), `所选区间平仓盈亏，已计入总表${optionBrokerText ? `；${optionBrokerText}` : ''}`],
       ['已到账净分红', data.total_dividends == null ? (Number(data.known_dividends) ? `已核实 ${money(data.known_dividends)}` : '待补齐') : money(data.total_dividends), dividendSources || (data.total_dividends == null ? '分红尚未补齐，含分红总盈亏暂不完整' : `占统计成本 ${data.total_dividend_pct == null ? '—' : `${Number(data.total_dividend_pct).toFixed(2)}%`}`)],
       weightedCard('资金加权收益率', 'money_weighted'),
