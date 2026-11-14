@@ -21,6 +21,46 @@ def portfolio(broker, cost, dividend, complete=True):
 
 
 class CombinedAnalyticsTests(unittest.TestCase):
+    def test_webull_history_recovers_a_rejected_cursor_by_splitting_dates(self):
+        import server
+        trade = Mock()
+        trade.account_v2.client.get_response.side_effect = [
+            Mock(json=lambda: {"data": [{"id": "discard-partial"}], "pagination_key": "bad"}),
+            server.ServerException("OPENAPI_PARAM_ERR", "The last_client_order_id parameter is invalid", http_status=417),
+            Mock(json=lambda: {"data": [{"id": "first"}]}),
+            Mock(json=lambda: {"data": [{"id": "second"}]}),
+        ]
+        with patch.object(server.time, "sleep"):
+            result = server.get_order_groups(trade, "account", date(2026, 6, 1), date(2026, 6, 2))
+        self.assertEqual(result, [{"id": "first"}, {"id": "second"}])
+        self.assertNotIn("pagination_key", trade.account_v2.client.get_response.call_args_list[2].args[0].get_query_params())
+
+    def test_webull_year_history_preserves_closed_trades_and_checks_the_old_snapshot(self):
+        import server
+        baseline = {"snapshot_at": "2026-07-19T16:00:00+00:00", "positions": [
+            {"symbol": "KEEP", "quantity": "2", "cost_price": "10"}]}
+        def order(key, symbol, side, qty, price, at):
+            return {"order_id": key, "symbol": symbol, "side": side, "filled_quantity": qty,
+                "filled_price": price, "filled_time_at": at}
+        groups = [{"orders": [order("a", "KEEP", "BUY", 2, 10, "2026-05-22T14:00:00Z"),
+            order("b", "CLOSED", "BUY", 1, 20, "2026-06-01T14:00:00Z"),
+            order("c", "CLOSED", "SELL", 1, 25, "2026-06-02T14:00:00Z"),
+            order("boundary", "KEEP", "BUY", 1, 11, baseline["snapshot_at"])]}]
+        with tempfile.TemporaryDirectory() as directory, patch.object(server, "get_webull_stock_events", return_value=[]):
+            path = Path(directory) / "orders.json"
+            with patch.object(server, "WEBULL_ORDER_HISTORY", path), patch.object(server, "get_order_groups", return_value=groups) as fetch:
+                fills = server.get_webull_earlier_fills(None, "account", baseline)
+                self.assertEqual(len(fills), 3)
+                result = calculate_portfolio_analytics([], baseline["positions"], fills)
+                self.assertEqual(Decimal(result["total_realized_pnl"]), 5)
+                self.assertEqual(server.get_webull_earlier_fills(None, "account", baseline), fills)
+                self.assertEqual(fetch.call_count, 1)
+                original = path.read_text(encoding="utf-8")
+                fetch.return_value = []
+                with self.assertRaisesRegex(RuntimeError, "KEEP"):
+                    server.get_webull_earlier_fills(None, "different-account", baseline)
+                self.assertEqual(path.read_text(encoding="utf-8"), original)
+
     def test_webull_history_splits_a_full_page_without_a_cursor_instead_of_truncating(self):
         import server
         trade = Mock()

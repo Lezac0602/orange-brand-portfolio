@@ -464,7 +464,7 @@ function ensurePortfolioAnalyticsSection() {
     </details>
     <div class="analytics-actions">
       <div><label for="portfolioAnalyticsPeriod">统计区间</label><select id="portfolioAnalyticsPeriod">
-        <option value="3m">3个月</option><option value="6m">6个月</option><option value="1y">一年</option><option value="all" selected>全部</option>
+        <option value="3m">3个月</option><option value="6m">6个月</option><option value="1y">一年</option><option value="all" selected>全部（2026年1月起）</option>
       </select></div>
       <button class="btn" type="button" id="refreshPortfolioButton">实时更新持仓地图</button>
       <button class="btn btn-primary" type="button" id="calculatePortfolioButton">计算盈亏统计</button>

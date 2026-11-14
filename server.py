@@ -45,6 +45,9 @@ WEBULL_DIVIDENDS = ROOT / ".webull-dividends.json"
 WEBULL_STOCK_EVENTS = ROOT / ".webull-stock-events.json"
 WEBULL_CASH_LEDGER = ROOT / ".webull-cash-ledger.json"
 WEBULL_EXTERNAL_FLOWS = ROOT / ".webull-external-cashflows.json"
+WEBULL_ORDER_HISTORY = ROOT / ".webull-order-history.json"
+WEBULL_HISTORY_LOCK = threading.Lock()
+ANALYTICS_HISTORY_START = datetime.fromisoformat("2026-01-01T00:00:00-05:00").astimezone(timezone.utc)
 OPENING_PRICES = ROOT / ".opening-prices.json"
 CORPORATE_ACTIONS = ROOT / ".corporate-actions.json"
 WEBULL_VERIFICATION_MESSAGE = "请打开手机 Webull App 完成 API 授权验证；本页会自动检查，验证通过后继续同步。"
@@ -436,7 +439,14 @@ def get_order_groups(trade, account_id, start_date, end_date):
                 request.add_query_param(key, value)
             if cursor:
                 request.add_query_param("pagination_key", cursor)
-            response = trade.account_v2.client.get_response(request)
+            try:
+                response = trade.account_v2.client.get_response(request)
+            except ServerException as error:
+                # Some HK pages issue a cursor that the next request rejects; smaller date ranges avoid it.
+                if cursor and error.get_http_status() == 417 and "last_client_order_id" in str(error) and day < end:
+                    middle = day + (end - day) // 2
+                    return fetch_range(day, middle) + fetch_range(middle + timedelta(days=1), end)
+                raise
             request_count += 1
             response.raise_for_status()
             payload = response.json()
@@ -466,6 +476,45 @@ def get_order_groups(trade, account_id, start_date, end_date):
     return groups
 
 
+def webull_fills(groups, start, end=None):
+    seen, fills = set(), []
+    for group in groups:
+        for order in group.get("orders", []):
+            key = order.get("order_id") or order.get("client_order_id")
+            filled_at = order_time(order)
+            if key in seen or not filled_at or filled_at < start or (end is not None and filled_at >= end):
+                continue
+            seen.add(key)
+            if (number(order.get("filled_quantity")) > 0 and order.get("instrument_type", "EQUITY") in {"EQUITY", "OPTION"}
+                    and order.get("currency", "USD") == "USD"
+                    and re.fullmatch(r"[A-Z][A-Z0-9.-]*", str(order.get("symbol", "")).upper())):
+                fills.append({**order, **webull_option(order)} if order.get("instrument_type") == "OPTION" else order)
+    return fills
+
+
+def get_webull_earlier_fills(trade, account_id, baseline, excluded_symbols=()):
+    anchor = datetime.fromisoformat(baseline["snapshot_at"]).astimezone(timezone.utc)
+    start = ANALYTICS_HISTORY_START
+    with WEBULL_HISTORY_LOCK:
+        saved = json.loads(WEBULL_ORDER_HISTORY.read_text(encoding="utf-8")) if WEBULL_ORDER_HISTORY.exists() else {}
+        identity = {"account_id": account_id, "start": start.isoformat(), "end": anchor.isoformat()}
+        cached = all(saved.get(key) == value for key, value in identity.items())
+        groups = saved["groups"] if cached else get_order_groups(trade, account_id, start.date(), anchor.date())
+        fills = webull_fills(groups, start, anchor)
+        events = get_webull_stock_events(start, anchor, WEBULL_STOCK_EVENTS)
+        # Keep the July snapshot as an independent check, rather than relabeling it as January.
+        positions = [row for row in baseline.get("positions", []) if row.get("currency", "USD") == "USD"]
+        check = calculate_portfolio_analytics([], positions, fills + events)
+        missing = [row["symbol"] for row in check["rows"] if not row["reconciled"] and row["symbol"] not in excluded_symbols]
+        if missing:
+            raise RuntimeError("Webull 年初以来成交尚不能还原原有持仓快照，全年盈亏待核对：" + "、".join(missing))
+        if not cached:
+            temporary = WEBULL_ORDER_HISTORY.with_suffix(".tmp")
+            temporary.write_text(json.dumps({**identity, "groups": groups}, ensure_ascii=False), encoding="utf-8")
+            temporary.replace(WEBULL_ORDER_HISTORY)
+    return fills
+
+
 def get_webull_analytics(baseline, start=None, excluded_symbols=()):
     live = get_webull_positions()
     if live.get("sync_state") == "awaiting_webull":
@@ -479,29 +528,22 @@ def get_webull_analytics(baseline, start=None, excluded_symbols=()):
 
     snapshot_at = datetime.fromisoformat(baseline["snapshot_at"]).astimezone(timezone.utc)
     start = start or snapshot_at
+    trade = get_trade_client()
+    account_id = account["account"].get("account_id") or account["account"].get("accountId")
     groups = get_order_groups(
-        get_trade_client(),
-        account["account"].get("account_id") or account["account"].get("accountId"),
+        trade, account_id,
         snapshot_at.date(),
         datetime.now(timezone.utc).date(),
     )
-    seen = set()
-    fills = []
-    for group in groups:
-        for order in group.get("orders", []):
-            key = order.get("order_id") or order.get("client_order_id")
-            filled_at = order_time(order)
-            if key in seen or not filled_at or filled_at < snapshot_at:
-                continue
-            seen.add(key)
-            if (number(order.get("filled_quantity")) > 0 and order.get("instrument_type", "EQUITY") in {"EQUITY", "OPTION"}
-                    and order.get("currency", "USD") == "USD"
-                    and re.fullmatch(r"[A-Z][A-Z0-9.-]*", str(order.get("symbol", "")).upper())):
-                fills.append({**order, **webull_option(order)} if order.get("instrument_type") == "OPTION" else order)
-
+    fills = webull_fills(groups, snapshot_at)
     opening = [row for row in baseline.get("positions", []) if row.get("currency", "USD") == "USD"]
+    history_at = snapshot_at
+    if start < snapshot_at:
+        fills = get_webull_earlier_fills(trade, account_id, baseline, excluded_symbols) + fills
+        opening = []
+        history_at = ANALYTICS_HISTORY_START
     current = [row for row in live.get("positions", []) if row.get("currency", "USD") == "USD"]
-    gifts = get_webull_stock_events(snapshot_at, datetime.now(timezone.utc), WEBULL_STOCK_EVENTS)
+    gifts = get_webull_stock_events(history_at, datetime.now(timezone.utc), WEBULL_STOCK_EVENTS)
     fills.extend(gifts)
     _, book, _ = replay_fills(opening, fills)
     positions = combine_positions(current)
@@ -514,14 +556,14 @@ def get_webull_analytics(baseline, start=None, excluded_symbols=()):
         action_warnings.append("已计入月结单核实的零成本赠股，未增加买入资金：" + "、".join(sorted(included_gifts)))
     if mismatched:
         try:
-            actions = get_split_events(mismatched, snapshot_at, datetime.now(timezone.utc),
+            actions = get_split_events(mismatched, history_at, datetime.now(timezone.utc),
                 get_futu_setting("FUTU_HOST", "host", "127.0.0.1"), int(get_futu_setting("FUTU_PORT", "port", "11111")), CORPORATE_ACTIONS)
             fills.extend(actions)
             if actions:
                 action_warnings.append("已按富途公司行动记录调整拆股股数及每股成本：" + "、".join(sorted({row["symbol"] for row in actions})))
         except Exception:
             action_warnings.append("拆股记录暂未取得，数量差异仍需核对")
-    if start > snapshot_at:
+    if start > history_at:
         opening = opening_positions_at(opening, fills, start)
     fills = [row for row in fills if order_time(row) >= start]
     dividends, complete, warnings = get_webull_dividends(start, datetime.now(timezone.utc), WEBULL_DIVIDENDS)
@@ -561,7 +603,7 @@ def get_portfolio_analytics(period="all", _weighted_start=None):
     if any(not re.fullmatch(r"[A-Z][A-Z0-9.-]*", symbol) for symbol in excluded):
         raise ValueError("盈亏统计排除代码格式不正确")
     baseline = ensure_cost_baseline()
-    history_start = datetime.fromisoformat(baseline["snapshot_at"]).astimezone(timezone.utc)
+    history_start = ANALYTICS_HISTORY_START
     window = analytics_window(period, datetime.now(timezone.utc), history_start)
     start = datetime.fromisoformat(window["period_start"])
     if _weighted_start is not None:
@@ -596,7 +638,8 @@ def get_portfolio_analytics(period="all", _weighted_start=None):
             if all(item["total_dividends"] is not None for item in sources if item["broker"] == broker) else None) for broker in ("Webull", "Futu")},
         "brokers": ["Webull", "Futu"], "excluded_symbols": sorted(excluded),
         "warnings": price_warnings + list(dict.fromkeys(warning for item in sources for warning in item.get("warnings", [])))})
-    if _weighted_start is None and "期初美元现金仍需" in webull.get("cashflow_audit", {}).get("reason", ""):
+    if (_weighted_start is None and WEBULL_CASH_LEDGER.exists() and any(reason in webull.get("cashflow_audit", {}).get("reason", "")
+            for reason in ("期初美元现金仍需", "入出金记录需更新"))):
         ledger = json.loads(WEBULL_CASH_LEDGER.read_text(encoding="utf-8"))
         first_cash = min((datetime.fromisoformat(month["start"]) for month in ledger.get("months", [])), default=start)
         if start < first_cash < datetime.fromisoformat(as_of):

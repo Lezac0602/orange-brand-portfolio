@@ -16,6 +16,8 @@
 .webull-stock-events.json
 .webull-external-cashflows.json
 .webull-cash-ledger.json
+.webull-order-history.json
+.webull-order-history.tmp
 webull-*.pdf
 __pycache__/
 conf/

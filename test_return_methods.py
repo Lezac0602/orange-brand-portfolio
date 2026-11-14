@@ -135,7 +135,7 @@ class ReturnMethodTests(unittest.TestCase):
                 audit = {"verified": True, "opening_cash": "100", "external_flow_count": 1,
                     "external_flows": [{"time": "2026-09-15T14:00:00+00:00", "amount": "50"}], "reason": "audited"}
                 if start < first_cash:
-                    audit = {"verified": False, "reason": "所选区间的期初美元现金仍需月结单核实"}
+                    audit = {"verified": False, "reason": "Webull 入出金记录需更新或存在待核对的转账"}
                 result.update(broker="Webull", filled_orders=0, warnings=[], cashflow_audit=audit)
                 return result
             with tempfile.TemporaryDirectory() as directory:
@@ -148,7 +148,7 @@ class ReturnMethodTests(unittest.TestCase):
                         patch.object(server, "get_opening_prices", return_value={"KEEP": "100"}):
                     result = server.get_portfolio_analytics("all")
                 self.assertEqual(get_webull.call_count, 2)
-                self.assertEqual(result["period_start"], history)
+                self.assertEqual(result["period_start"], server.ANALYTICS_HISTORY_START.isoformat())
                 self.assertEqual(Decimal(result["total_pnl"]), 10)
                 if unavailable:
                     self.assertIsNone(result["return_methods"]["money_weighted"]["rate_pct"])

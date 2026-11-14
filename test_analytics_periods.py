@@ -10,6 +10,15 @@ from portfolio_analytics import analytics_window, calculate_portfolio_analytics,
 
 
 class AnalyticsPeriodTests(unittest.TestCase):
+    def test_year_start_is_independent_of_the_old_july_snapshot(self):
+        import server
+        now = datetime(2026, 11, 14, 4, tzinfo=timezone.utc)
+        for period, expected in (("all", "2026-01-01T05:00:00+00:00"), ("6m", "2026-05-14T04:00:00+00:00"),
+                ("1y", "2026-01-01T05:00:00+00:00")):
+            result = analytics_window(period, now, server.ANALYTICS_HISTORY_START)
+            self.assertEqual(result["period_start"], expected)
+            self.assertEqual(result["coverage_limited"], period == "1y")
+
     def test_calendar_months_and_actual_history_coverage(self):
         now = datetime(2026, 11, 13, 4, tzinfo=timezone.utc)
         baseline = datetime(2026, 7, 19, 16, tzinfo=timezone.utc)
