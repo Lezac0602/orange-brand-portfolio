@@ -365,7 +365,7 @@ function portfolioSyncStatus(data) {
 }
 
 async function fetchSynchronizedPortfolio(path, onProgress, timeoutMs = 60000) {
-  const deadline = Date.now() + 300000;
+  const deadline = Date.now() + Math.max(300000, timeoutMs);
   let data = await fetchPortfolioJson(path, timeoutMs);
   while (data.sync_state === 'awaiting_webull' || data.futu_sync_state === 'awaiting_futu') {
     if (onProgress) onProgress(portfolioSyncStatus(data), data);
@@ -443,7 +443,7 @@ function ensurePortfolioAnalyticsSection() {
     <div class="section-head">
       <div>
         <h2 class="section-title">Webull + 富途 合并盈亏统计</h2>
-        <p class="section-note">合并统计 Webull 与富途的美股、ETF 及期权。历史期权的平仓获利、当前期权浮盈亏均计入统计；已平仓合约保留明细，并随统计区间筛选。同一股票、同一期权合约分别合并；分红按实际到账的税后金额统计。</p>
+        <p class="section-note">通过 API 合并统计 Webull 与富途的美股、ETF 及期权。同一股票、同一期权合约分别合并，历史平仓获利与当前浮盈亏均计入。分红目前仅统计富途实际到账的税后金额，暂不计入 Webull 分红。</p>
       </div>
       <div class="section-badge">实时 API</div>
     </div>
@@ -451,9 +451,9 @@ function ensurePortfolioAnalyticsSection() {
     <details class="analytics-import">
       <summary>查看计算口径</summary>
       <p>区间总盈亏 = 当前持仓盈亏 + 区间已实现交易盈亏 + 区间净分红 − 期初持仓浮盈亏。期初价格取开始日前最近交易日收盘价；当前持仓盈亏仍按持仓成本显示。简单收益率以区间总盈亏除以期初成本加区间新开仓金额；做空按开仓金额绝对值计算，期权按合约乘数计算，不代表保证金收益率。拆股只调整股数与每股成本；已核实的零成本赠股增加股数，不增加买入资金，收益计入对应股票。总资金占比含实际美元现金及期权净市值，卖出期权记为负债。交易盈亏暂未计手续费，港股不在本次范围内。</p>
-      <p>加权收益均未年化。资金加权按两家合并后的期初、期末美元净资产及每笔资金进出时间重新求解区间 IRR，含账户费用。排除某只股票时，其买卖本金和净分红按统计范围的资金进出处理，现金仍计入；资金占比分母继续使用完整账户净资产。Webull 期初现金取已对账记录；如所选区间更早，收益卡片会标明实际可计算的开始日期。精确时间加权需要每次资金进出时的账户净值；标为“估算”的数值使用 Modified Dietz 按资金占用时间近似计算，波动大或资金进出较多时可能偏离精确值。</p>
+      <p>总盈亏与简单收益率暂不含 Webull 分红。加权收益按实际账户净资产计算，现金包含已到账收入，含账户费用，均未年化。资金加权按两家合并后的期初、期末美元净资产及每笔资金进出时间重新求解区间 IRR。排除某只股票时，其买卖本金和净分红按统计范围的资金进出处理，现金仍计入；资金占比分母继续使用完整账户净资产。Webull 期初现金取已对账记录；如所选区间更早，收益卡片会标明实际可计算的开始日期。精确时间加权需要每次资金进出时的账户净值；标为“估算”的数值使用 Modified Dietz 按资金占用时间近似计算，波动大或资金进出较多时可能偏离精确值。</p>
     </details>
-    <details class="analytics-import">
+    <details class="analytics-import" hidden>
       <summary>导入 Webull 分红账单</summary>
       <p>在 Webull「历史记录 → 资金流水」筛选「分红」，核对所选日期内的美元到账记录和相关预扣税，再整理为净分红 CSV。表头为 date,symbol,amount,currency，例如 2026-10-30,SPY,0.36,USD。税前分红和预扣税可分别列为正数和负数，已是税后金额的记录请勿重复扣税。请包含覆盖期间内的全部美股分红；每次导入将替换此前的导入记录。空记录模板可用于确认该期间没有分红。</p>
       <a href="data:text/csv;charset=utf-8,date%2Csymbol%2Camount%2Ccurrency%0A" download="webull-dividends.csv">下载 CSV 模板</a><br>
@@ -464,7 +464,7 @@ function ensurePortfolioAnalyticsSection() {
     </details>
     <div class="analytics-actions">
       <div><label for="portfolioAnalyticsPeriod">统计区间</label><select id="portfolioAnalyticsPeriod">
-        <option value="3m">3个月</option><option value="6m">6个月</option><option value="1y">一年</option><option value="all" selected>全部（2026年1月起）</option>
+        <option value="3m">3个月</option><option value="6m">6个月</option><option value="1y">一年</option><option value="all" selected>全部（2025年10月起）</option>
       </select></div>
       <button class="btn" type="button" id="refreshPortfolioButton">实时更新持仓地图</button>
       <button class="btn btn-primary" type="button" id="calculatePortfolioButton">计算盈亏统计</button>
@@ -483,7 +483,7 @@ function ensurePortfolioAnalyticsSection() {
       <table class="analytics-table">
         <thead><tr>
           <th>股票 / 期权合约</th><th>总资金占比</th><th>股数 / 张数</th><th>持仓成本 / 权利金</th><th>历史成本 / 权利金</th>
-          <th>最新价格</th><th>当前持仓盈亏</th><th>区间已实现交易盈亏</th><th>区间净分红 / 比例</th><th>区间总盈亏（含分红）</th>
+          <th>最新价格</th><th>当前持仓盈亏</th><th>区间已实现交易盈亏</th><th>富途净分红 / 比例</th><th>区间总盈亏（含富途分红）</th>
         </tr></thead>
         <tbody></tbody><tfoot></tfoot>
       </table>
@@ -524,15 +524,17 @@ function renderPortfolioAnalytics(data) {
   const foot = wrapper.querySelector('tfoot');
   const summary = document.getElementById('portfolioReturnSummary');
   const excluded = data.excluded_symbols || [];
+  const excludedDividends = data.dividends_excluded_brokers || [];
   const scope = document.getElementById('portfolioAnalyticsScope');
   if (scope) {
-    scope.textContent = excluded.length ? `本次盈亏、成本、分红及简单收益率均不含 ${excluded.join('、')}；加权收益也排除该股票的资产与收益。资金占比仍以完整账户美元净资产为分母。` : '';
-    scope.hidden = excluded.length === 0;
+    scope.textContent = (excluded.length ? `本次盈亏、成本、分红及简单收益率均不含 ${excluded.join('、')}；加权收益也排除该股票的资产与收益。资金占比仍以完整账户美元净资产为分母。` : '')
+      + (excludedDividends.length ? `总盈亏和简单收益率暂不含 ${excludedDividends.join('、')} 分红；分红栏仅显示纳入统计的金额。` : '');
+    scope.hidden = !scope.textContent;
   }
   const methods = data.return_methods || {};
   const options = data.option_summary || {};
   const optionBrokerText = Object.entries(options.by_broker || {}).map(([broker, item]) => `${broker === 'Futu' ? '富途' : broker} ${item.realized_pnl == null ? '待核对' : money(item.realized_pnl)}`).join('；');
-  const dividendSources = Object.entries(data.broker_dividends || {}).map(([broker, amount]) => `${broker === 'Futu' ? '富途' : broker} ${amount == null ? '待补齐' : `${money(amount)}（税后）`}`).join('；');
+  const dividendSources = Object.entries(data.broker_dividends || {}).map(([broker, amount]) => `${broker === 'Futu' ? '富途' : broker} ${excludedDividends.includes(broker) ? '暂不统计' : amount == null ? '待补齐' : `${money(amount)}（税后）`}`).join('；');
   const simple = methods.simple || {};
   const partialSimple = simple.rate_pct == null && simple.verified_rate_pct != null && simple.excluded_symbols?.length;
   const simpleRate = partialSimple ? simple.verified_rate_pct : simple.rate_pct;
@@ -549,7 +551,7 @@ function renderPortfolioAnalytics(data) {
     summary.innerHTML = [
       [partialSimple ? '简单收益率 · 已核对部分' : `简单收益率${excluded.length ? ` · 不含 ${excluded.join('、')}` : ''}`, simpleRate == null ? '待核对' : returnText(simpleRate), partialSimple ? `已核对盈亏 ${money(simple.verified_pnl)} ÷ 对应投入 ${money(simple.verified_cost)}；暂不含 ${(simple.excluded_symbols || []).join('、')}，非完整账户收益率` : (simple.reason || '区间总盈亏 ÷ 累计投入成本；未年化')],
       ['期权已实现盈亏', options.realized_pnl == null ? '待核对' : money(options.realized_pnl), `所选区间平仓盈亏，已计入总表${optionBrokerText ? `；${optionBrokerText}` : ''}`],
-      ['已到账净分红', data.total_dividends == null ? (Number(data.known_dividends) ? `已核实 ${money(data.known_dividends)}` : '待补齐') : money(data.total_dividends), dividendSources || (data.total_dividends == null ? '分红尚未补齐，含分红总盈亏暂不完整' : `占统计成本 ${data.total_dividend_pct == null ? '—' : `${Number(data.total_dividend_pct).toFixed(2)}%`}`)],
+      [excludedDividends.includes('Webull') ? '已到账净分红 · 富途' : '已到账净分红', data.total_dividends == null ? (Number(data.known_dividends) ? `已核实 ${money(data.known_dividends)}` : '待补齐') : money(data.total_dividends), dividendSources || (data.total_dividends == null ? '分红尚未补齐，含分红总盈亏暂不完整' : `占统计成本 ${data.total_dividend_pct == null ? '—' : `${Number(data.total_dividend_pct).toFixed(2)}%`}`)],
       weightedCard('资金加权收益率', 'money_weighted'),
       weightedCard('时间加权收益率', 'time_weighted')
     ].map(([label, value, note]) => `<div class="analytics-return-card"><small>${escapeHtml(label)}</small><strong>${escapeHtml(value)}</strong><small>${escapeHtml(note)}</small></div>`).join('');
@@ -571,7 +573,7 @@ function renderPortfolioAnalytics(data) {
     <tr>
       <td>${escapeHtml(row.display_name || row.symbol)}${row.reconciled ? '' : ' <span class="analytics-warning" title="数量或成本未完全对账，交易盈亏待核对">*</span>'}
         ${row.instrument_type === 'OPTION' ? `<small>合约乘数 ×${escapeHtml(row.multiplier)}；价格为每单位权利金</small>` : ''}
-        <details><summary>${escapeHtml([...new Set((row.brokers || []).map((item) => item.broker))].join(' · '))}</summary>${(row.brokers || []).map((item) => `<p>${escapeHtml(item.broker)} · ${positionQuantity(item)}<br>持仓盈亏 ${pnlText(item.unrealized_pnl)}<br>期初浮盈亏 ${pnlText(item.opening_unrealized_pnl)}<br>区间已实现交易盈亏 ${pnlText(item.realized_pnl)}<br>净分红 ${pnlWithPercent(item.dividends, item.dividend_pct)}</p>`).join('')}</details></td>
+        <details><summary>${escapeHtml([...new Set((row.brokers || []).map((item) => item.broker))].join(' · '))}</summary>${(row.brokers || []).map((item) => `<p>${escapeHtml(item.broker)} · ${positionQuantity(item)}<br>持仓盈亏 ${pnlText(item.unrealized_pnl)}<br>期初浮盈亏 ${pnlText(item.opening_unrealized_pnl)}<br>区间已实现交易盈亏 ${pnlText(item.realized_pnl)}<br>净分红 ${item.dividends_included === false ? '暂不统计' : pnlWithPercent(item.dividends, item.dividend_pct)}</p>`).join('')}</details></td>
       <td>${Number(row.fund_weight_pct).toFixed(2)}%<small>${money(row.market_value)}</small></td>
       <td>${positionQuantity(row)}</td>
       <td>${row.position_cost == null ? '—' : money(row.position_cost)}</td>
@@ -642,11 +644,11 @@ if (calculateButton) {
     if (openLocalPortfolio(status, period)) return;
     calculateButton.disabled = true;
     if (periodControl) periodControl.disabled = true;
-    if (status) status.textContent = '正在读取 Webull、富途的持仓、成交和分红流水；首次读取富途分红可能需要几分钟，再次计算会使用已核对的历史缓存…';
+    if (status) status.textContent = '正在通过 API 读取两家持仓和成交、富途分红；首次补读较早历史可能需要十多分钟，之后使用历史缓存。Webull 分红暂不统计…';
     try {
       const data = await fetchSynchronizedPortfolio(`/api/portfolio/analytics?period=${encodeURIComponent(period)}`, (message) => {
         if (status) status.textContent = message;
-      }, 300000);
+      }, 900000);
       renderPortfolioAnalytics(data);
       const start = new Date(data.period_start).toLocaleDateString('zh-CN', { timeZone: 'America/New_York' });
       const warnings = data.rows.filter((row) => !row.reconciled).map((row) => row.display_name || row.symbol);

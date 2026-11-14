@@ -115,6 +115,19 @@ async function main() {
     assert.equal(updates(), 0);
   }
   {
+    let calls = 0;
+    const { context, expire, setNow } = setup(async () => ++calls === 1
+      ? response({ sync_state: 'awaiting_webull' }, 202)
+      : response({ rows: [], period: 'all' }));
+    const pending = context.fetchSynchronizedPortfolio('/api/portfolio/analytics?period=all', null, 900000);
+    await new Promise(setImmediate);
+    setNow(600000);
+    expire(5000);
+    const result = await pending;
+    assert.equal(result.period, 'all', 'A long history request must retain its longer allowance while awaiting API authorization');
+    assert.equal(calls, 2);
+  }
+  {
     const calls = [];
     const futuPositions = [{ symbol: 'FUTU-NEW', quantity: '1' }];
     const { context, expire, updates } = setup(async (path) => {

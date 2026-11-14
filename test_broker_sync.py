@@ -1,9 +1,8 @@
-import os
 import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import server
 
@@ -67,19 +66,12 @@ class BrokerSyncTests(unittest.TestCase):
         self.assertEqual(result["futu_sync_state"], "failed")
         self.assertIn("offline", result["futu_warning"])
 
-    def test_installed_opend_starts_once_and_remote_host_does_not_start_it(self):
-        with tempfile.TemporaryDirectory() as directory:
-            executable = Path(directory) / "Futu_OpenD" / "Futu_OpenD.exe"
-            executable.parent.mkdir()
-            executable.touch()
-            with patch.dict(os.environ, APPDATA=directory), \
-                    patch.object(server, "futu_opend_process", None), \
-                    patch.object(server.subprocess, "Popen", return_value=Mock(poll=lambda: None)) as start:
-                self.assertFalse(server.start_futu_opend("remote.example"))
-                start.assert_not_called()
-                self.assertTrue(server.start_futu_opend("127.0.0.1"))
-                self.assertTrue(server.start_futu_opend("127.0.0.1"))
-                start.assert_called_once_with([str(executable)], cwd=executable.parent)
+    def test_disconnected_futu_api_never_opens_a_desktop_program(self):
+        with patch.object(server.socket, "create_connection", side_effect=OSError("offline")), \
+                patch("subprocess.Popen") as start:
+            with self.assertRaisesRegex(server.FutuVerificationRequired, "API 网关未连接"):
+                server.get_futu_portfolio_live()
+            start.assert_not_called()
 
 
 if __name__ == "__main__":

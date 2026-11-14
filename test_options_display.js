@@ -77,4 +77,14 @@ context.renderPortfolioAnalytics({ ...data, excluded_symbols: ['SKIP'], return_m
 assert.match(nodes.portfolioReturnSummary.innerHTML, /简单收益率 · 不含 SKIP/);
 assert.match(nodes.portfolioAnalyticsScope.textContent, /盈亏、成本、分红及简单收益率均不含 SKIP/);
 assert.equal(nodes.portfolioAnalyticsScope.hidden, false);
+context.renderPortfolioAnalytics({ ...data, total_dividends: '1.2', dividends_excluded_brokers: ['Webull'],
+  broker_dividends: { Webull: null, Futu: '1.2' }, rows: [{ ...row,
+    brokers: row.brokers.map(item => ({ ...item, dividends_included: item.broker !== 'Webull' })) }] });
+assert.match(nodes.portfolioReturnSummary.innerHTML, /已到账净分红 · 富途/);
+assert.match(nodes.portfolioReturnSummary.innerHTML, /Webull 暂不统计/);
+assert.doesNotMatch(nodes.portfolioReturnSummary.innerHTML, /Webull 待补齐/);
+assert.match(nodes.portfolioAnalyticsScope.textContent, /总盈亏和简单收益率暂不含 Webull 分红/);
+assert.equal(nodes.portfolioAnalyticsScope.hidden, false);
+assert.match(body.innerHTML, /净分红 暂不统计/);
+assert.match(source, /全部（2025年10月起）/);
 console.log('historical option display checks passed');

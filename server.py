@@ -5,7 +5,6 @@ import os
 import re
 import secrets
 import socket
-import subprocess
 import sys
 import threading
 import time
@@ -19,7 +18,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from portfolio_analytics import analytics_window, calculate_portfolio_analytics, combine_positions, exclude_analytics_symbols, futu_instrument, instrument_fields, merge_portfolio_analytics, number, opening_positions_at, option_contract, order_time, replay_fills, value_period_analytics
-from broker_history import get_futu_history, get_opening_prices, get_split_events, get_webull_cashflow_audit, get_webull_dividends, get_webull_scope_cashflows, get_webull_stock_events, import_webull_dividends
+from broker_history import get_futu_history, get_opening_prices, get_split_events, get_webull_cashflow_audit, get_webull_scope_cashflows, get_webull_stock_events, import_webull_dividends
 
 from webull.core.request import ApiRequest
 from webull.core.client import ApiClient
@@ -35,8 +34,6 @@ config = configparser.ConfigParser()
 config.read([ROOT / ".webull.ini", ROOT / ".futu.ini", ROOT / ".portfolio.ini"], encoding="utf-8")
 trade_client = None
 trade_client_lock = threading.Lock()
-futu_opend_process = None
-futu_opend_lock = threading.Lock()
 POSITIONS_CACHE = ROOT / ".webull-positions.json"
 COST_BASELINE = ROOT / ".webull-cost-basis.json"
 FUTU_CACHE = ROOT / ".futu-positions.json"
@@ -47,7 +44,7 @@ WEBULL_CASH_LEDGER = ROOT / ".webull-cash-ledger.json"
 WEBULL_EXTERNAL_FLOWS = ROOT / ".webull-external-cashflows.json"
 WEBULL_ORDER_HISTORY = ROOT / ".webull-order-history.json"
 WEBULL_HISTORY_LOCK = threading.Lock()
-ANALYTICS_HISTORY_START = datetime.fromisoformat("2026-01-01T00:00:00-05:00").astimezone(timezone.utc)
+ANALYTICS_HISTORY_START = datetime.fromisoformat("2025-10-01T00:00:00-04:00").astimezone(timezone.utc)
 OPENING_PRICES = ROOT / ".opening-prices.json"
 CORPORATE_ACTIONS = ROOT / ".corporate-actions.json"
 WEBULL_VERIFICATION_MESSAGE = "请打开手机 Webull App 完成 API 授权验证；本页会自动检查，验证通过后继续同步。"
@@ -190,19 +187,6 @@ def get_futu_cached_portfolio():
     return get_futu_portfolio_snapshot()
 
 
-def start_futu_opend(host):
-    global futu_opend_process
-    if os.name != "nt" or host not in {"127.0.0.1", "localhost"} or not os.environ.get("APPDATA"):
-        return False
-    executable = Path(os.environ["APPDATA"]) / "Futu_OpenD" / "Futu_OpenD.exe"
-    if not executable.is_file():
-        return False
-    with futu_opend_lock:
-        if futu_opend_process is None or futu_opend_process.poll() is not None:
-            futu_opend_process = subprocess.Popen([str(executable)], cwd=executable.parent)
-    return True
-
-
 def get_futu_portfolio_live(analytics_start=None):
     try:
         from futu import (
@@ -228,9 +212,7 @@ def get_futu_portfolio_live(analytics_start=None):
         with socket.create_connection((host, port), timeout=0.5):
             pass
     except OSError as error:
-        if start_futu_opend(host):
-            raise FutuVerificationRequired("已打开 FutuOpenD，请在窗口中登录并完成验证；本页会自动继续同步富途持仓。") from error
-        raise RuntimeError("请先启动 FutuOpenD 并登录富途账户，再次同步即可更新富途持仓。") from error
+        raise FutuVerificationRequired("富途 API 网关未连接，请检查已配置的 FutuOpenD 服务；程序不会自动打开客户端。") from error
 
     try:
         market = getattr(TrdMarket, market_name)
@@ -507,7 +489,7 @@ def get_webull_earlier_fills(trade, account_id, baseline, excluded_symbols=()):
         check = calculate_portfolio_analytics([], positions, fills + events)
         missing = [row["symbol"] for row in check["rows"] if not row["reconciled"] and row["symbol"] not in excluded_symbols]
         if missing:
-            raise RuntimeError("Webull 年初以来成交尚不能还原原有持仓快照，全年盈亏待核对：" + "、".join(missing))
+            raise RuntimeError("Webull 2025年10月以来成交尚不能还原原有持仓快照，所选区间盈亏待核对：" + "、".join(missing))
         if not cached:
             temporary = WEBULL_ORDER_HISTORY.with_suffix(".tmp")
             temporary.write_text(json.dumps({**identity, "groups": groups}, ensure_ascii=False), encoding="utf-8")
@@ -566,12 +548,11 @@ def get_webull_analytics(baseline, start=None, excluded_symbols=()):
     if start > history_at:
         opening = opening_positions_at(opening, fills, start)
     fills = [row for row in fills if order_time(row) >= start]
-    dividends, complete, warnings = get_webull_dividends(start, datetime.now(timezone.utc), WEBULL_DIVIDENDS)
     scope_flows, scope_complete = get_webull_scope_cashflows(fills, excluded_symbols, start, datetime.now(timezone.utc), WEBULL_DIVIDENDS)
     result = calculate_portfolio_analytics(
         opening,
         current, fills,
-        live.get("webull_cash_usd", "0"), dividends, complete,
+        live.get("webull_cash_usd", "0"), {}, True,
     )
     result.update({
         "as_of": datetime.now(timezone.utc).isoformat(),
@@ -579,7 +560,8 @@ def get_webull_analytics(baseline, start=None, excluded_symbols=()):
         "filled_orders": sum(row.get("side") not in {"SPLIT", "GIFT"} and row.get("symbol") not in excluded_symbols for row in fills),
         "fees_included": False,
         "broker": "Webull",
-        "warnings": warnings + action_warnings,
+        "dividends_included": False,
+        "warnings": ["Webull 分红暂不统计；总盈亏与简单收益率仅计入富途分红"] + action_warnings,
         "scope_cashflows": scope_flows, "scope_cashflows_complete": scope_complete,
         "cashflow_audit": get_webull_cashflow_audit(start, datetime.now(timezone.utc), WEBULL_CASH_LEDGER,
             WEBULL_EXTERNAL_FLOWS, live.get("webull_cash_usd"),
@@ -635,9 +617,11 @@ def get_portfolio_analytics(period="all", _weighted_start=None):
         "filled_orders": sum(item["filled_orders"] for item in sources), "fees_included": False,
         "known_dividends": str(sum((number(item["total_dividends"]) for item in sources), Decimal(0))),
         "broker_dividends": {broker: (str(sum(number(item["total_dividends"]) for item in sources if item["broker"] == broker))
-            if all(item["total_dividends"] is not None for item in sources if item["broker"] == broker) else None) for broker in ("Webull", "Futu")},
+            if all(item["total_dividends"] is not None and item.get("dividends_included", True) for item in sources if item["broker"] == broker) else None) for broker in ("Webull", "Futu")},
         "brokers": ["Webull", "Futu"], "excluded_symbols": sorted(excluded),
         "warnings": price_warnings + list(dict.fromkeys(warning for item in sources for warning in item.get("warnings", [])))})
+    if result["dividends_excluded_brokers"]:
+        result["return_methods"]["simple"]["reason"] += "；不含 " + "、".join(result["dividends_excluded_brokers"]) + " 分红"
     if (_weighted_start is None and WEBULL_CASH_LEDGER.exists() and any(reason in webull.get("cashflow_audit", {}).get("reason", "")
             for reason in ("期初美元现金仍需", "入出金记录需更新"))):
         ledger = json.loads(WEBULL_CASH_LEDGER.read_text(encoding="utf-8"))

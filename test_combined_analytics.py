@@ -35,7 +35,7 @@ class CombinedAnalyticsTests(unittest.TestCase):
         self.assertEqual(result, [{"id": "first"}, {"id": "second"}])
         self.assertNotIn("pagination_key", trade.account_v2.client.get_response.call_args_list[2].args[0].get_query_params())
 
-    def test_webull_year_history_preserves_closed_trades_and_checks_the_old_snapshot(self):
+    def test_webull_october_history_preserves_closed_trades_and_checks_the_old_snapshot(self):
         import server
         baseline = {"snapshot_at": "2026-07-19T16:00:00+00:00", "positions": [
             {"symbol": "KEEP", "quantity": "2", "cost_price": "10"}]}
@@ -43,8 +43,8 @@ class CombinedAnalyticsTests(unittest.TestCase):
             return {"order_id": key, "symbol": symbol, "side": side, "filled_quantity": qty,
                 "filled_price": price, "filled_time_at": at}
         groups = [{"orders": [order("a", "KEEP", "BUY", 2, 10, "2026-05-22T14:00:00Z"),
-            order("b", "CLOSED", "BUY", 1, 20, "2026-06-01T14:00:00Z"),
-            order("c", "CLOSED", "SELL", 1, 25, "2026-06-02T14:00:00Z"),
+            order("b", "CLOSED", "BUY", 1, 20, "2025-10-02T14:00:00Z"),
+            order("c", "CLOSED", "SELL", 1, 25, "2025-10-03T14:00:00Z"),
             order("boundary", "KEEP", "BUY", 1, 11, baseline["snapshot_at"])]}]
         with tempfile.TemporaryDirectory() as directory, patch.object(server, "get_webull_stock_events", return_value=[]):
             path = Path(directory) / "orders.json"
@@ -55,11 +55,39 @@ class CombinedAnalyticsTests(unittest.TestCase):
                 self.assertEqual(Decimal(result["total_realized_pnl"]), 5)
                 self.assertEqual(server.get_webull_earlier_fills(None, "account", baseline), fills)
                 self.assertEqual(fetch.call_count, 1)
+                self.assertEqual(fetch.call_args.args[2], date(2025, 10, 1))
                 original = path.read_text(encoding="utf-8")
                 fetch.return_value = []
                 with self.assertRaisesRegex(RuntimeError, "KEEP"):
                     server.get_webull_earlier_fills(None, "different-account", baseline)
                 self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+    def test_webull_trade_profit_does_not_require_a_dividend_import(self):
+        import server
+        fills = [{"order_id": "old-buy", "symbol": "OLD", "side": "BUY", "filled_quantity": "1", "filled_price": "100",
+            "filled_time_at": "2025-10-02T14:00:00Z"},
+            {"order_id": "old-sell", "symbol": "OLD", "side": "SELL", "filled_quantity": "1", "filled_price": "120",
+            "filled_time_at": "2025-10-03T14:00:00Z"}]
+        live = {"accounts": [{"account": {"account_id": "test"}}], "positions": [], "webull_cash_usd": "30"}
+        with patch.object(server, "get_webull_positions", return_value=live), \
+                patch.object(server, "get_trade_client"), patch.object(server, "get_order_groups", return_value=[]), \
+                patch.object(server, "get_webull_earlier_fills", return_value=fills), \
+                patch.object(server, "get_webull_stock_events", return_value=[]), \
+                patch.object(server, "get_webull_scope_cashflows", return_value=([], False)), \
+                patch.object(server, "get_webull_cashflow_audit", return_value={"verified": False}), \
+                patch("broker_history.get_webull_dividends", side_effect=AssertionError("Paused")):
+            result = server.get_webull_analytics({"snapshot_at": "2026-07-19T16:00:00+00:00", "positions": []}, server.ANALYTICS_HISTORY_START)
+        self.assertEqual(result["period_start"], "2025-10-01T04:00:00+00:00")
+        self.assertEqual(Decimal(result["total_pnl"]), 20)
+        self.assertEqual(Decimal(result["total_dividends"]), 0)
+        self.assertFalse(result["dividends_included"])
+        self.assertEqual(result["filled_orders"], 2)
+        futu = portfolio("Futu", 20, "1")
+        merged = merge_portfolio_analytics([result, futu])
+        self.assertEqual(Decimal(merged["total_dividends"]), 1)
+        self.assertEqual(merged["dividends_excluded_brokers"], ["Webull"])
+        old = next(row for row in merged["rows"] if row["symbol"] == "OLD")
+        self.assertFalse(old["brokers"][0]["dividends_included"])
 
     def test_webull_history_splits_a_full_page_without_a_cursor_instead_of_truncating(self):
         import server

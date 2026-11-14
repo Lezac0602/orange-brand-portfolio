@@ -464,7 +464,7 @@ def merge_portfolio_analytics(results):
         for source in result["rows"]:
             row = merged.setdefault(source["symbol"], {"symbol": source["symbol"], **instrument_fields(source), "brokers": [], "reconciled": True,
                 **{key: Decimal(0) for key in ("quantity", "market_value", "position_value", "historical_quantity", "invested_value", "unrealized_pnl", "realized_pnl", "dividends", "total_pnl")}})
-            row["brokers"].append({"broker": result.get("broker", ""), **source})
+            row["brokers"].append({"broker": result.get("broker", ""), "dividends_included": result.get("dividends_included", True), **source})
             row["reconciled"] &= source["reconciled"]
             for key in ("quantity", "market_value", "position_value", "historical_quantity", "invested_value", "unrealized_pnl", "realized_pnl", "dividends", "total_pnl"):
                 row[key] = row[key] + number(source[key]) if row[key] is not None and source[key] is not None else None
@@ -487,6 +487,7 @@ def merge_portfolio_analytics(results):
         if source["total_pnl"] is None:
             result["total_pnl"] = result["return_methods"]["simple"]["rate_pct"] = result["return_methods"]["simple"]["pnl"] = None
     result["option_summary"] = option_profit_summary(rows)
+    result["dividends_excluded_brokers"] = sorted({item.get("broker", "") for item in results if not item.get("dividends_included", True)})
     result["return_methods"].update(aggregate_return_methods(results))
     result["broker_return_methods"] = {}
     for broker in {item.get("broker", "") for item in results}:
