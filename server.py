@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from portfolio_analytics import analytics_window, calculate_portfolio_analytics, combine_positions, exclude_analytics_symbols, futu_instrument, instrument_fields, merge_portfolio_analytics, number, opening_positions_at, option_contract, order_time, replay_fills, value_period_analytics
-from broker_history import get_futu_history, get_opening_prices, get_split_events, get_webull_cashflow_audit, get_webull_dividends, get_webull_stock_events, import_webull_dividends
+from broker_history import get_futu_history, get_opening_prices, get_split_events, get_webull_cashflow_audit, get_webull_dividends, get_webull_scope_cashflows, get_webull_stock_events, import_webull_dividends
 
 from webull.core.request import ApiRequest
 from webull.core.client import ApiClient
@@ -525,6 +525,7 @@ def get_webull_analytics(baseline, start=None, excluded_symbols=()):
         opening = opening_positions_at(opening, fills, start)
     fills = [row for row in fills if order_time(row) >= start]
     dividends, complete, warnings = get_webull_dividends(start, datetime.now(timezone.utc), WEBULL_DIVIDENDS)
+    scope_flows, scope_complete = get_webull_scope_cashflows(fills, excluded_symbols, start, datetime.now(timezone.utc), WEBULL_DIVIDENDS)
     result = calculate_portfolio_analytics(
         opening,
         current, fills,
@@ -537,6 +538,7 @@ def get_webull_analytics(baseline, start=None, excluded_symbols=()):
         "fees_included": False,
         "broker": "Webull",
         "warnings": warnings + action_warnings,
+        "scope_cashflows": scope_flows, "scope_cashflows_complete": scope_complete,
         "cashflow_audit": get_webull_cashflow_audit(start, datetime.now(timezone.utc), WEBULL_CASH_LEDGER,
             WEBULL_EXTERNAL_FLOWS, live.get("webull_cash_usd"),
             max((order_time(row) for row in fills if row.get("side") not in {"SPLIT", "GIFT"}), default=None)),
@@ -554,7 +556,7 @@ def get_futu_analytics(start):
         return {"futu_sync_state": "awaiting_futu", "futu_source": "snapshot", "futu_warning": str(error)}
 
 
-def get_portfolio_analytics(period="all"):
+def get_portfolio_analytics(period="all", _weighted_start=None):
     excluded = {symbol.strip().upper() for symbol in config.get("analytics", "excluded_symbols", fallback="").split(",") if symbol.strip()}
     if any(not re.fullmatch(r"[A-Z][A-Z0-9.-]*", symbol) for symbol in excluded):
         raise ValueError("盈亏统计排除代码格式不正确")
@@ -562,6 +564,9 @@ def get_portfolio_analytics(period="all"):
     history_start = datetime.fromisoformat(baseline["snapshot_at"]).astimezone(timezone.utc)
     window = analytics_window(period, datetime.now(timezone.utc), history_start)
     start = datetime.fromisoformat(window["period_start"])
+    if _weighted_start is not None:
+        start = _weighted_start
+        window["period_start"] = start.isoformat()
     with ThreadPoolExecutor(max_workers=2) as executor:
         webull_job = executor.submit(get_webull_analytics, baseline, start, excluded)
         futu_job = executor.submit(get_futu_analytics, start)
@@ -579,7 +584,10 @@ def get_portfolio_analytics(period="all"):
     if symbols - prices.keys():
         price_warnings.append("缺少期初历史价格：" + "、".join(sorted(symbols - prices.keys())) + "；对应区间总盈亏待补齐")
     as_of = datetime.now(timezone.utc).isoformat()
-    sources = [value_period_analytics({**item, "period_start": start.isoformat(), "as_of": as_of}, prices) for item in sources]
+    estimate_time = config.getboolean("analytics", "estimate_time_weighted", fallback=False)
+    sources = [value_period_analytics({**item, "period_start": start.isoformat(), "as_of": as_of,
+        "estimate_time_weighted": estimate_time,
+        "monthly_contribution_usd": config.get("analytics", "monthly_contribution_usd", fallback=None) if item["broker"] == "Webull" else None}, prices) for item in sources]
     result = merge_portfolio_analytics(sources)
     result.update({**window, "as_of": datetime.now(timezone.utc).isoformat(),
         "filled_orders": sum(item["filled_orders"] for item in sources), "fees_included": False,
@@ -588,6 +596,26 @@ def get_portfolio_analytics(period="all"):
             if all(item["total_dividends"] is not None for item in sources if item["broker"] == broker) else None) for broker in ("Webull", "Futu")},
         "brokers": ["Webull", "Futu"], "excluded_symbols": sorted(excluded),
         "warnings": price_warnings + list(dict.fromkeys(warning for item in sources for warning in item.get("warnings", [])))})
+    if _weighted_start is None and "期初美元现金仍需" in webull.get("cashflow_audit", {}).get("reason", ""):
+        ledger = json.loads(WEBULL_CASH_LEDGER.read_text(encoding="utf-8"))
+        first_cash = min((datetime.fromisoformat(month["start"]) for month in ledger.get("months", [])), default=start)
+        if start < first_cash < datetime.fromisoformat(as_of):
+            try:
+                weighted = get_portfolio_analytics(period, _weighted_start=first_cash)
+            except Exception:
+                weighted = {}
+            if "return_methods" not in weighted:
+                result["warnings"].append("已保留所选区间盈亏；较短区间的加权收益暂未取得，请稍后重试")
+                return result
+            for method in ("money_weighted", "time_weighted"):
+                value = dict(weighted["return_methods"][method])
+                value.update(period_start=first_cash.isoformat(), coverage_limited=True)
+                value["reason"] = f"实际加权区间自 {first_cash.date().isoformat()} 起；更早期初现金未核实。" + value["reason"]
+                result["return_methods"][method] = value
+            result["broker_return_methods"] = weighted["broker_return_methods"]
+            for methods in result["broker_return_methods"].values():
+                for method in ("money_weighted", "time_weighted"):
+                    methods[method]["reason"] = f"实际加权区间自 {first_cash.date().isoformat()} 起。" + methods[method]["reason"]
     return result
 
 

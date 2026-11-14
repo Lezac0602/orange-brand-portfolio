@@ -63,6 +63,13 @@ context.renderPortfolioAnalytics({ ...data, return_methods: {
 assert.match(nodes.portfolioReturnSummary.innerHTML, /9.88%/);
 assert.match(nodes.portfolioReturnSummary.innerHTML, /8.77%/);
 assert.doesNotMatch(nodes.portfolioReturnSummary.innerHTML, /资金加权收益率 · 富途/);
+context.renderPortfolioAnalytics({ ...data, return_methods: {
+  money_weighted: { rate_pct: '9.876', reason: '实际加权区间自 2026-08-01 起；Webull + 富途合并' },
+  time_weighted: { rate_pct: '8.765', estimated: true, reason: 'Modified Dietz 近似值，非精确时间加权收益' }
+} });
+assert.match(nodes.portfolioReturnSummary.innerHTML, /时间加权收益率 · 估算/);
+assert.match(nodes.portfolioReturnSummary.innerHTML, /实际加权区间自 2026-08-01 起/);
+assert.match(nodes.portfolioReturnSummary.innerHTML, /非精确时间加权收益/);
 nodes.portfolioAnalyticsScope = { hidden: true, textContent: '' };
 context.renderPortfolioAnalytics({ ...data, excluded_symbols: ['SKIP'], return_methods: {
   simple: { rate_pct: '12', reason: '区间收益未年化' }

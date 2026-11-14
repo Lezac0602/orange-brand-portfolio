@@ -6,7 +6,7 @@ import threading
 import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
 from portfolio_analytics import combine_positions, futu_instrument, futu_quote_code, number, opening_positions_at, order_time, replay_fills
@@ -17,6 +17,41 @@ IMPORT_LOCK = threading.Lock()
 PRICE_LOCK = threading.Lock()
 ACTION_LOCK = threading.Lock()
 US_TIME = ZoneInfo("America/New_York")
+
+
+def get_webull_scope_cashflows(fills, symbols, start, end, dividends_path):
+    flows = []
+    for row in fills:
+        if row.get("symbol") not in symbols or row.get("side") in {"SPLIT", "GIFT"}:
+            continue
+        if row.get("side") not in {"BUY", "SELL", "SHORT", "SELL_SHORT", "BUY_BACK"}:
+            return [], False
+        amount = number(row.get("filled_quantity")) * number(row.get("filled_price")) * number(row.get("multiplier", 1))
+        if row["side"] in {"BUY", "BUY_BACK"}:
+            amount = -amount
+        flows.append({"symbol": row["symbol"], "time": order_time(row).isoformat(),
+            "amount": str(amount.quantize(Decimal(".01"), rounding=ROUND_HALF_UP))})
+    if not symbols:
+        return flows, True
+    try:
+        saved = json.loads(dividends_path.read_text(encoding="utf-8"))
+        if saved["source"] != "desktop_cashflow" or saved["period_start"] > start.date().isoformat() or saved["as_of"] < end.date().isoformat():
+            return [], False
+        records = [r for r in saved["source_records"] if saved["period_start"] <= r["date"] <= saved["as_of"]]
+        if sorted((r["date"], r["symbol"], r["amount"]) for r in records) != sorted((r["date"], r["symbol"], r["amount"]) for r in saved["records"]):
+            return [], False
+        for row in records:
+            if row["symbol"] not in symbols:
+                continue
+            at = datetime.strptime(row["recorded_at"], "%Y/%m/%d %H:%M:%S HKT").replace(tzinfo=ZoneInfo("Asia/Hong_Kong"))
+            amount = Decimal(row["amount"])
+            if not amount.is_finite() or row["currency"] != "USD":
+                return [], False
+            if start <= at <= end:
+                flows.append({"symbol": row["symbol"], "time": at.isoformat(), "amount": str(amount)})
+    except (OSError, ValueError, KeyError, TypeError, InvalidOperation):
+        return [], False
+    return flows, True
 
 
 def get_webull_stock_events(start, end, path):

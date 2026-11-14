@@ -1,13 +1,14 @@
 import tempfile
 import json
+import configparser
 import unittest
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from broker_history import audit_futu_cashflows, get_split_events, get_webull_cashflow_audit, get_webull_stock_events
-from portfolio_analytics import aggregate_return_methods, calculate_portfolio_analytics, exclude_analytics_symbols, merge_portfolio_analytics, money_weighted_return, opening_positions_at, value_period_analytics
+from broker_history import audit_futu_cashflows, get_split_events, get_webull_cashflow_audit, get_webull_scope_cashflows, get_webull_stock_events
+from portfolio_analytics import aggregate_return_methods, calculate_portfolio_analytics, exclude_analytics_symbols, merge_portfolio_analytics, modified_dietz_return, money_weighted_return, monthly_contribution_flows, opening_positions_at, value_period_analytics
 
 
 def trade(side, quantity, price, day=1):
@@ -42,7 +43,121 @@ class ReturnMethodTests(unittest.TestCase):
         self.assertAlmostEqual(float(money_weighted_return(100, 110, [], start, end)), 10)
         self.assertIsNone(money_weighted_return(0, 110, [], start, end))
         self.assertIsNone(money_weighted_return(100, 231, flows))
-        self.assertIsNone(money_weighted_return(100, 231, [{**flows[0], "amount": "-100"}], start, end))
+        self.assertAlmostEqual(float(money_weighted_return(100, 231, [{**flows[0], "amount": "-100"}], start, end)), 341)
+        self.assertIsNone(money_weighted_return(100, 200, [{**flows[0], "amount": "-350"},
+            {"time": end.isoformat(), "amount": "250"}], start, end))
+
+    def test_scoped_returns_remove_stock_assets_and_treat_its_purchases_as_withdrawals(self):
+        opening = [{"symbol": "SKIP", "quantity": 1, "cost_price": 100},
+            {"symbol": "KEEP", "quantity": 1, "cost_price": 100}]
+        current = [{**opening[0], "quantity": 2, "last_price": 110}, {**opening[1], "last_price": 120}]
+        fills = [{**trade("BUY", 1, 100, 16), "symbol": "SKIP"}]
+        result = calculate_portfolio_analytics(opening, current, fills, 0)
+        result.update(period_start="2026-08-01T14:00:00+00:00", as_of="2026-08-31T14:00:00+00:00", estimate_time_weighted=True,
+            scope_cashflows_complete=True, scope_cashflows=[{"symbol": "SKIP", "time": fills[0]["filled_time_at"], "amount": "-100"}],
+            cashflow_audit={"verified": True, "opening_cash": "100", "external_flow_count": 0, "reason": "audited"})
+        result = value_period_analytics(exclude_analytics_symbols(result, {"SKIP"}), {"KEEP": 100})
+        self.assertEqual(Decimal(result["opening_funds"]), 200)
+        self.assertEqual(Decimal(result["return_funds"]), 120)
+        self.assertEqual(Decimal(result["total_funds"]), 340)
+        rate = float(result["return_methods"]["money_weighted"]["rate_pct"])
+        growth = 1 + rate / 100
+        self.assertAlmostEqual(200 * growth - 100 * growth ** .5, 120)
+        self.assertAlmostEqual(float(result["return_methods"]["time_weighted"]["rate_pct"]), 20 / 150 * 100)
+        self.assertTrue(result["return_methods"]["time_weighted"]["estimated"])
+
+    def test_combined_dietz_uses_combined_capital_rather_than_averaging_account_rates(self):
+        start, end = datetime(2026, 8, 1, tzinfo=timezone.utc), datetime(2026, 8, 31, tzinfo=timezone.utc)
+        flows = [{"time": "2026-08-16T00:00:00+00:00", "amount": "100"}]
+        self.assertAlmostEqual(float(modified_dietz_return(100, 231, flows, start, end)), 31 / 150 * 100)
+        first = {"period_start": start.isoformat(), "as_of": end.isoformat(), "opening_funds": "100", "total_funds": "231", "external_flows": flows,
+            "return_methods": {key: {"rate_pct": "21", "reason": "test", "estimated": key == "time_weighted"} for key in ("money_weighted", "time_weighted")}}
+        second = {**first, "opening_funds": "200", "total_funds": "220", "external_flows": []}
+        methods = aggregate_return_methods([first, second])
+        self.assertAlmostEqual(float(methods["time_weighted"]["rate_pct"]), 51 / 350 * 100)
+        self.assertTrue(methods["time_weighted"]["estimated"])
+        self.assertIsNone(aggregate_return_methods([first, {**second, "period_start": "2026-08-02T00:00:00+00:00"}])["money_weighted"]["rate_pct"])
+
+    def test_monthly_assumption_is_prorated_and_does_not_replace_actual_money_return(self):
+        partial = monthly_contribution_flows(1200, datetime.fromisoformat("2026-08-16T12:00:00-04:00"), datetime.fromisoformat("2026-09-16T00:00:00-04:00"))
+        self.assertEqual([Decimal(row["amount"]) for row in partial], [600, 600])
+        start, end = "2026-08-01T00:00:00-04:00", "2026-09-01T00:00:00-04:00"
+        result = calculate_portfolio_analytics([{"symbol": "TEST", "quantity": 1, "cost_price": 100}],
+            [{"symbol": "TEST", "quantity": 1, "cost_price": 100, "last_price": 131}], [], 100)
+        actual = [{"time": "2026-08-16T12:00:00-04:00", "amount": "100"}]
+        result.update(period_start=start, as_of=end, estimate_time_weighted=True, monthly_contribution_usd="120",
+            cashflow_audit={"verified": True, "opening_cash": "0", "external_flow_count": 1, "external_flows": actual, "reason": "audited"})
+        valued = value_period_analytics(result, {"TEST": "100"})
+        self.assertAlmostEqual(float(valued["return_methods"]["money_weighted"]["rate_pct"]), 21)
+        self.assertAlmostEqual(float(valued["return_methods"]["time_weighted"]["rate_pct"]), 6.875)
+        self.assertEqual(valued["external_flows"], actual)
+        self.assertEqual(Decimal(valued["time_weighted_flows"][0]["amount"]), 120)
+        second = {"period_start": start, "as_of": end, "opening_funds": "200", "total_funds": "220", "external_flows": [],
+            "return_methods": {key: {"rate_pct": "10", "reason": "no flows"} for key in ("money_weighted", "time_weighted")}}
+        merged = aggregate_return_methods([valued, second])
+        self.assertAlmostEqual(float(merged["time_weighted"]["rate_pct"]), 31 / 360 * 100)
+        self.assertIn("$120", merged["time_weighted"]["reason"])
+
+    def test_excluded_security_cashflows_use_timed_net_dividends_and_cash_rounded_trades(self):
+        start, end = datetime(2026, 8, 1, tzinfo=timezone.utc), datetime(2026, 8, 31, tzinfo=timezone.utc)
+        dividend = {"date": "2026-08-10", "symbol": "TEST", "amount": "2", "currency": "USD", "recorded_at": "2026/08/10 17:00:00 HKT"}
+        saved = {"period_start": "2026-08-01", "as_of": "2026-08-31", "source": "desktop_cashflow", "records": [dividend], "source_records": [dividend]}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dividends.json"
+            path.write_text(json.dumps(saved), encoding="utf-8")
+            flows, complete = get_webull_scope_cashflows([trade("BUY", ".5", "100.01", 2)], {"TEST"}, start, end, path)
+            self.assertTrue(complete)
+            self.assertEqual(Decimal(flows[0]["amount"]), Decimal("-50.01"))
+            self.assertEqual(datetime.fromisoformat(flows[1]["time"]).hour, 17)
+            older = {**dividend, "date": "2026-07-01", "recorded_at": "2026/07/01 17:00:00 HKT"}
+            path.write_text(json.dumps({**saved, "source_records": [older, dividend]}), encoding="utf-8")
+            self.assertTrue(get_webull_scope_cashflows([], {"TEST"}, start, end, path)[1])
+            path.write_text(json.dumps({**saved, "source_records": []}), encoding="utf-8")
+            self.assertFalse(get_webull_scope_cashflows([], {"TEST"}, start, end, path)[1])
+
+    def test_limited_cash_history_changes_only_weighted_dates_and_preserves_simple_on_retry_failure(self):
+        import server
+        cfg = configparser.ConfigParser()
+        cfg.read_dict({"analytics": {"estimate_time_weighted": "true"}})
+        history = "2026-07-19T16:00:00+00:00"
+        first_cash = datetime.fromisoformat("2026-08-01T00:00:00-04:00")
+        def futu(_):
+            result = calculate_portfolio_analytics([], [], [], 100)
+            result.update(broker="Futu", filled_orders=0, warnings=[], cashflow_audit={"verified": True,
+                "opening_cash": "100", "external_flows": [], "external_flow_count": 0, "reason": "audited"})
+            return [result]
+        for unavailable in (False, True):
+            def webull(_, start, excluded):
+                if start == first_cash and unavailable:
+                    raise RuntimeError("broker temporarily unavailable")
+                result = calculate_portfolio_analytics([{"symbol": "KEEP", "quantity": 1, "cost_price": 100}],
+                    [{"symbol": "KEEP", "quantity": 1, "cost_price": 100, "last_price": 110}], [], 150)
+                audit = {"verified": True, "opening_cash": "100", "external_flow_count": 1,
+                    "external_flows": [{"time": "2026-09-15T14:00:00+00:00", "amount": "50"}], "reason": "audited"}
+                if start < first_cash:
+                    audit = {"verified": False, "reason": "所选区间的期初美元现金仍需月结单核实"}
+                result.update(broker="Webull", filled_orders=0, warnings=[], cashflow_audit=audit)
+                return result
+            with tempfile.TemporaryDirectory() as directory:
+                ledger = Path(directory) / "cash.json"
+                ledger.write_text(json.dumps({"months": [{"start": first_cash.isoformat()}]}), encoding="utf-8")
+                with patch.object(server, "config", cfg), patch.object(server, "WEBULL_CASH_LEDGER", ledger), \
+                        patch.object(server, "ensure_cost_baseline", return_value={"snapshot_at": history}), \
+                        patch.object(server, "get_webull_analytics", side_effect=webull) as get_webull, \
+                        patch.object(server, "get_futu_analytics", side_effect=futu), \
+                        patch.object(server, "get_opening_prices", return_value={"KEEP": "100"}):
+                    result = server.get_portfolio_analytics("all")
+                self.assertEqual(get_webull.call_count, 2)
+                self.assertEqual(result["period_start"], history)
+                self.assertEqual(Decimal(result["total_pnl"]), 10)
+                if unavailable:
+                    self.assertIsNone(result["return_methods"]["money_weighted"]["rate_pct"])
+                    self.assertTrue(result["warnings"])
+                else:
+                    self.assertEqual(result["return_methods"]["money_weighted"]["period_start"], first_cash.isoformat())
+                    self.assertTrue(result["return_methods"]["money_weighted"]["coverage_limited"])
+                    self.assertGreater(float(result["return_methods"]["money_weighted"]["rate_pct"]), 0)
+                    self.assertTrue(result["return_methods"]["time_weighted"]["estimated"])
 
     def test_combined_money_weighted_return_is_recalculated_from_assets_and_flows(self):
         common = {"period_start": "2026-08-01T00:00:00+00:00", "as_of": "2026-08-31T00:00:00+00:00"}

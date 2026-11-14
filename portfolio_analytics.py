@@ -1,7 +1,7 @@
 from collections import defaultdict
 from calendar import monthrange
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import re
 import math
 from zoneinfo import ZoneInfo
@@ -259,13 +259,28 @@ def money_weighted_return(opening, closing, flows, start=None, end=None):
             at, amount = datetime.fromisoformat(row["time"]), float(Decimal(str(row["amount"])))
         except (ValueError, KeyError, TypeError, ArithmeticError):
             return None
-        # shortcut: withdrawals need an IRR root audit before support is added.
-        if at.utcoffset() is None or not start <= at <= end or not math.isfinite(amount) or amount < 0:
+        if at.utcoffset() is None or not start <= at <= end or not math.isfinite(amount):
             return None
         weighted.append((amount, (end - at).total_seconds() / (end - start).total_seconds()))
+    opening += sum(amount for amount, weight in weighted if weight == 1)
+    closing -= sum(amount for amount, weight in weighted if weight == 0)
+    weighted = [(amount, weight) for amount, weight in weighted if 0 < weight < 1 and amount]
+    if opening <= 0 or closing <= 0:
+        return None
     def terminal_value(log_growth):
         return opening * math.exp(log_growth) + sum(amount * math.exp(log_growth * weight) for amount, weight in weighted)
     low, high = -64.0, 64.0
+    if any(amount < 0 for amount, _ in weighted):
+        # Prove there is no earlier root, and a strictly increasing value above the lower bound.
+        for power in range(43):
+            growth = 2.0 ** -power
+            upper_value = opening * growth + sum(amount * growth ** weight for amount, weight in weighted if amount > 0)
+            derivative = opening + sum(amount * weight * growth ** (weight - 1) for amount, weight in weighted if amount < 0)
+            if upper_value < closing and derivative > 0:
+                low = math.log(growth)
+                break
+        else:
+            return None
     if not terminal_value(low) <= closing <= terminal_value(high):
         return None
     for _ in range(100):
@@ -277,16 +292,59 @@ def money_weighted_return(opening, closing, flows, start=None, end=None):
     return str(math.expm1((low + high) / 2) * 100)
 
 
+def modified_dietz_return(opening, closing, flows, start, end):
+    if not start or not end or end <= start:
+        return None
+    opening, closing = number(opening), number(closing)
+    net, weighted = Decimal(0), Decimal(0)
+    try:
+        for row in flows:
+            at, amount = datetime.fromisoformat(row["time"]), Decimal(row["amount"])
+            if at.utcoffset() is None or not start <= at <= end or not amount.is_finite():
+                return None
+            net += amount
+            weighted += amount * Decimal(str((end - at).total_seconds() / (end - start).total_seconds()))
+    except (ValueError, KeyError, TypeError, ArithmeticError):
+        return None
+    denominator = opening + weighted
+    return str((closing - opening - net) / denominator * 100) if opening > 0 and closing > 0 and denominator > 0 else None
+
+
+def monthly_contribution_flows(amount, start, end):
+    amount = Decimal(str(amount))
+    if not amount.is_finite() or amount <= 0 or end <= start:
+        raise ValueError("月均投入及统计区间无效")
+    month = start.astimezone(ZoneInfo("America/New_York")).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    flows = []
+    while month < end:
+        following = month.replace(year=month.year + 1, month=1) if month.month == 12 else month.replace(month=month.month + 1)
+        first, last = max(start, month.astimezone(timezone.utc)), min(end, following.astimezone(timezone.utc))
+        duration = (last - first).total_seconds()
+        if duration > 0:
+            fraction = Decimal(str(duration)) / Decimal(str((following.astimezone(timezone.utc) - month.astimezone(timezone.utc)).total_seconds()))
+            # Uniform contributions have the same Dietz weight as one contribution at the interval midpoint.
+            flows.append({"time": (first + (last - first) / 2).isoformat(),
+                "amount": str((amount * fraction).quantize(Decimal(".01"), rounding=ROUND_HALF_UP))})
+        month = following
+    return flows
+
+
 def exclude_analytics_symbols(result, symbols):
     excluded = sorted({row["symbol"] for row in result["rows"] if row["symbol"] in symbols})
     if not excluded:
         return result
     rows = [row for row in result["rows"] if row["symbol"] not in symbols]
     funds = result["total_funds"]
+    audit = dict(result.get("cashflow_audit", {}))
+    if audit.get("verified") and result.get("scope_cashflows_complete"):
+        flows = audit.get("external_flows", []) + [row for row in result.get("scope_cashflows", []) if row["symbol"] in excluded]
+        audit.update(external_flows=flows, external_flow_count=len(flows))
+        audit["reason"] += "；不含 " + "、".join(excluded) + "，对应买卖本金及净分红按统计范围的资金进出处理；含账户费用"
+    else:
+        audit = {"verified": False, "reason": "统计不含 " + "、".join(excluded) + "，需核对对应的资金进出及期初现金"}
     return {**result, **summarize(rows, result["total_cash"], funds),
-        "account_funds": funds, "excluded_symbols": excluded,
-        "cashflow_audit": {"verified": False,
-            "reason": "统计不含 " + "、".join(excluded) + "，其余持仓无法直接沿用完整账户现金流计算加权收益率"}}
+        "account_funds": funds, "return_funds": str(number(result["total_cash"]) + sum((number(row["market_value"]) for row in rows), Decimal(0))),
+        "excluded_symbols": excluded, "cashflow_audit": audit}
 
 
 def value_period_analytics(result, prices):
@@ -308,23 +366,25 @@ def value_period_analytics(result, prices):
     if audit is not None:
         reason = audit["reason"]
         money_rate, time_rate = None, None
-        if audit.get("verified") and all(row["reconciled"] and row["total_pnl"] is not None for row in rows):
+        if audit.get("verified") and all(row["reconciled"] and row["opening_unrealized_pnl"] is not None for row in rows):
             opening_cash = number(audit["opening_cash"]) if "opening_cash" in audit else number(result["total_cash"]) - number(audit["net_cash_change"])
             opening_market = sum((number(row["opening_quantity"]) * number(prices.get(row["symbol"])) * number(row.get("multiplier", 1)) for row in rows), Decimal(0))
             opening_funds = opening_cash + opening_market
             result["opening_funds"] = str(opening_funds)
-            if opening_funds > 0 and number(result["total_funds"]) > 0:
+            closing_funds = result.get("return_funds", result["total_funds"])
+            result["return_funds"] = closing_funds
+            if opening_funds > 0 and number(closing_funds) > 0:
                 flows = audit.get("external_flows", [])
                 if len(flows) == audit.get("external_flow_count"):
                     result["external_flows"] = flows
-                    money_rate = money_weighted_return(opening_funds, result["total_funds"], flows,
+                    money_rate = money_weighted_return(opening_funds, closing_funds, flows,
                         datetime.fromisoformat(result["period_start"]) if result.get("period_start") else None,
                         datetime.fromisoformat(result["as_of"]) if result.get("as_of") else None)
                 time_rate = money_rate if audit.get("external_flow_count") == 0 else None
                 if money_rate is None:
                     reason = "现金流时点不完整或无法确定唯一 IRR，暂不能计算资金加权收益率"
                 elif flows:
-                    reason += "；按现金流时间计算区间 IRR，未年化；含券商赠股收益"
+                    reason += "；按资金进出时间计算区间 IRR，未年化"
                 else:
                     reason += "；收益未年化"
             else:
@@ -334,6 +394,17 @@ def value_period_analytics(result, prices):
         result["return_methods"]["money_weighted"] = {"rate_pct": money_rate, "reason": reason}
         result["return_methods"]["time_weighted"] = {"rate_pct": time_rate,
             "reason": "缺少每次外部现金流发生时的历史账户净值" if money_rate is not None and time_rate is None else reason}
+        if money_rate is not None and time_rate is None and result.get("estimate_time_weighted"):
+            first, last = datetime.fromisoformat(result["period_start"]), datetime.fromisoformat(result["as_of"])
+            time_flows = result["external_flows"]
+            assumption = ""
+            if result.get("monthly_contribution_usd") is not None:
+                time_flows = [flow for flow in time_flows if flow.get("symbol")] + monthly_contribution_flows(result["monthly_contribution_usd"], first, last)
+                assumption = f"假设每月投入 ${number(result['monthly_contribution_usd']):,.0f}，月内均匀投入，首尾不足整月按天折算；"
+            result["time_weighted_flows"] = time_flows
+            rate = modified_dietz_return(result["opening_funds"], result["return_funds"], time_flows, first, last)
+            result["return_methods"]["time_weighted"] = {"rate_pct": rate, "estimated": True, "method": "modified_dietz",
+                "assumption": assumption, "reason": assumption + "Modified Dietz 近似值；缺少现金流时点净值，非精确时间加权收益；未年化"}
     return result
 
 
@@ -362,17 +433,25 @@ def aggregate_return_methods(accounts):
                 methods[method] = dict(accounts[0]["return_methods"][method])
                 continue
             opening = sum((number(item["opening_funds"]) for item in accounts), Decimal(0))
-            closing = sum((number(item["total_funds"]) for item in accounts), Decimal(0))
-            flows = [flow for item in accounts for flow in item.get("external_flows", [])]
+            closing = sum((number(item.get("return_funds", item["total_funds"])) for item in accounts), Decimal(0))
+            flows = [flow for item in accounts for flow in (item.get("time_weighted_flows", item.get("external_flows", [])) if method == "time_weighted" else item.get("external_flows", []))]
             first = accounts[0]
+            if any(item.get("period_start") != first.get("period_start") or item.get("as_of") != first.get("as_of") for item in accounts):
+                methods[method] = {"rate_pct": None, "reason": "两家加权收益率的统计区间不一致"}
+                continue
             if method == "money_weighted" or not flows:
                 rate = money_weighted_return(opening, closing, flows,
                     datetime.fromisoformat(first["period_start"]) if first.get("period_start") else None,
                     datetime.fromisoformat(first["as_of"]) if first.get("as_of") else None)
-                reason = "合并两家美元净资产及外部现金流，按现金流时间计算区间 IRR；未年化；含券商赠股收益" if flows else "区间无外部现金流，按合并美元净资产计算；未年化"
+                reason = "Webull + 富途合并美元净资产及资金进出，按实际时间计算区间 IRR；含账户费用；未年化" if flows else "Webull + 富途区间无外部现金流，按合并美元净资产计算；未年化"
                 checked = sorted({item["cashflow_audit"]["as_of"] for item in accounts if item.get("cashflow_audit", {}).get("as_of")})
                 if checked:
                     reason += "；入出金核对至 " + "、".join(checked)
+            elif any(item["return_methods"][method].get("estimated") for item in accounts):
+                rate = modified_dietz_return(opening, closing, flows, datetime.fromisoformat(first["period_start"]), datetime.fromisoformat(first["as_of"]))
+                methods[method] = {"rate_pct": rate, "estimated": True, "method": "modified_dietz",
+                    "reason": "Webull + 富途合并；" + "".join(dict.fromkeys(item["return_methods"][method].get("assumption", "") for item in accounts)) + "Modified Dietz 近似值，非精确时间加权收益；未年化"}
+                continue
             else:
                 reason = "合并时间加权收益率需两家在每次外部现金流发生时的历史净值"
         methods[method] = {"rate_pct": rate, "reason": reason}

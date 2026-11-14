@@ -451,7 +451,7 @@ function ensurePortfolioAnalyticsSection() {
     <details class="analytics-import">
       <summary>查看计算口径</summary>
       <p>区间总盈亏 = 当前持仓盈亏 + 区间已实现交易盈亏 + 区间净分红 − 期初持仓浮盈亏。期初价格取开始日前最近交易日收盘价；当前持仓盈亏仍按持仓成本显示。简单收益率以区间总盈亏除以期初成本加区间新开仓金额；做空按开仓金额绝对值计算，期权按合约乘数计算，不代表保证金收益率。拆股只调整股数与每股成本；已核实的零成本赠股增加股数，不增加买入资金，收益计入对应股票。总资金占比含实际美元现金及期权净市值，卖出期权记为负债。交易盈亏暂未计手续费，港股不在本次范围内。</p>
-      <p>资金加权、时间加权均显示所选区间收益，未年化。资金加权按期初、期末美元净资产及每笔外部入金时间求解区间 IRR；两家合并后重新计算，包含券商赠股收益。Webull 期初现金由已对账的月结单取得，入金按已完成的到账记录统计，核对截止日期见收益卡片。富途逐日美元流水与成交、分红核对后，如确认没有外部现金流，两种收益率均为期末美元净资产 ÷ 期初美元净资产 − 1，含已入账费用。时间加权须补齐每次外部现金流发生时的历史净值；仅能计算单家时，卡片会明确标注券商。</p>
+      <p>加权收益均未年化。资金加权按两家合并后的期初、期末美元净资产及每笔资金进出时间重新求解区间 IRR，含账户费用。排除某只股票时，其买卖本金和净分红按统计范围的资金进出处理，现金仍计入；资金占比分母继续使用完整账户净资产。Webull 期初现金取已对账记录；如所选区间更早，收益卡片会标明实际可计算的开始日期。精确时间加权需要每次资金进出时的账户净值；标为“估算”的数值使用 Modified Dietz 按资金占用时间近似计算，波动大或资金进出较多时可能偏离精确值。</p>
     </details>
     <details class="analytics-import">
       <summary>导入 Webull 分红账单</summary>
@@ -526,7 +526,7 @@ function renderPortfolioAnalytics(data) {
   const excluded = data.excluded_symbols || [];
   const scope = document.getElementById('portfolioAnalyticsScope');
   if (scope) {
-    scope.textContent = excluded.length ? `本次盈亏、成本、分红及简单收益率均不含 ${excluded.join('、')}。资金占比仍以完整账户美元净资产为分母。` : '';
+    scope.textContent = excluded.length ? `本次盈亏、成本、分红及简单收益率均不含 ${excluded.join('、')}；加权收益也排除该股票的资产与收益。资金占比仍以完整账户美元净资产为分母。` : '';
     scope.hidden = excluded.length === 0;
   }
   const methods = data.return_methods || {};
@@ -536,16 +536,18 @@ function renderPortfolioAnalytics(data) {
   const simple = methods.simple || {};
   const partialSimple = simple.rate_pct == null && simple.verified_rate_pct != null && simple.excluded_symbols?.length;
   const simpleRate = partialSimple ? simple.verified_rate_pct : simple.rate_pct;
+  const returnText = (rate) => `${Number(rate) > 0 ? '+' : ''}${Number(rate).toFixed(2)}%`;
   const weightedCard = (label, key) => {
     const combined = methods[key] || {};
-    if (combined.rate_pct != null) return [label, `${Number(combined.rate_pct).toFixed(2)}%`, combined.reason || '两家券商合并；区间收益未年化'];
+    const suffix = combined.estimated ? ' · 估算' : '';
+    if (combined.rate_pct != null) return [label + suffix, returnText(combined.rate_pct), combined.reason || 'Webull + 富途合并；区间收益未年化'];
     const futu = data.broker_return_methods?.Futu?.[key];
-    if (futu?.rate_pct != null) return [`${label} · 富途`, `${Number(futu.rate_pct).toFixed(2)}%`, `仅富途美股及美元现金。${futu.reason}。${combined.reason || ''}`];
+    if (futu?.rate_pct != null) return [`${label} · 富途`, returnText(futu.rate_pct), `仅富途美股及美元现金。${futu.reason}。${combined.reason || ''}`];
     return [label, '待补齐', [combined.reason, futu?.reason].filter(Boolean).join('；') || '缺少完整现金流或历史净值'];
   };
   if (summary) {
     summary.innerHTML = [
-      [partialSimple ? '简单收益率 · 已核对部分' : `简单收益率${excluded.length ? ` · 不含 ${excluded.join('、')}` : ''}`, simpleRate == null ? '待核对' : `${Number(simpleRate).toFixed(2)}%`, partialSimple ? `已核对盈亏 ${money(simple.verified_pnl)} ÷ 对应投入 ${money(simple.verified_cost)}；暂不含 ${(simple.excluded_symbols || []).join('、')}，非完整账户收益率` : (simple.reason || '区间总盈亏 ÷ 累计投入成本；未年化')],
+      [partialSimple ? '简单收益率 · 已核对部分' : `简单收益率${excluded.length ? ` · 不含 ${excluded.join('、')}` : ''}`, simpleRate == null ? '待核对' : returnText(simpleRate), partialSimple ? `已核对盈亏 ${money(simple.verified_pnl)} ÷ 对应投入 ${money(simple.verified_cost)}；暂不含 ${(simple.excluded_symbols || []).join('、')}，非完整账户收益率` : (simple.reason || '区间总盈亏 ÷ 累计投入成本；未年化')],
       ['期权已实现盈亏', options.realized_pnl == null ? '待核对' : money(options.realized_pnl), `所选区间平仓盈亏，已计入总表${optionBrokerText ? `；${optionBrokerText}` : ''}`],
       ['已到账净分红', data.total_dividends == null ? (Number(data.known_dividends) ? `已核实 ${money(data.known_dividends)}` : '待补齐') : money(data.total_dividends), dividendSources || (data.total_dividends == null ? '分红尚未补齐，含分红总盈亏暂不完整' : `占统计成本 ${data.total_dividend_pct == null ? '—' : `${Number(data.total_dividend_pct).toFixed(2)}%`}`)],
       weightedCard('资金加权收益率', 'money_weighted'),
